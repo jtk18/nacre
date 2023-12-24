@@ -9,4 +9,8 @@ pub struct Opts {
     /// The number of jobs to run concurrently. Default is number of cpus.
     #[arg(short, long, default_value_t = num_cpus::get())]
     pub jobs: usize,
+    /// Include the coverage for all Perl modules exercised by the tests run.
+    /// The default is to only include the File Under Test (FUT) or Subject Under Test (SUT) of each test.
+    #[arg(short, long, default_value = "false")]
+    pub all_files: bool,
 }
