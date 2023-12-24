@@ -1,4 +1,4 @@
-# Nacre - Perl Coverage
+# Nacre - A Perl coverage utility
 
 Nacre is a fast and lightweight Perl coverage test runner and library.
 
