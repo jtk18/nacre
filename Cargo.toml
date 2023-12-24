@@ -14,3 +14,4 @@ path = "src/nacre/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+num_cpus = "1.16"

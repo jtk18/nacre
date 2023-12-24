@@ -6,4 +6,7 @@ use clap::Parser;
 pub struct Opts {
     /// Supply a specific test, path containing tests, or a glob representing tests you want run. By default, the tests will be recursively run and coverage will be collected.
     pub test_or_path_or_glob: String,
+    /// The number of jobs to run concurrently. Default is number of cpus.
+    #[arg(short, long, default_value_t = num_cpus::get())]
+    pub jobs: usize,
 }
