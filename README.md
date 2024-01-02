@@ -22,14 +22,13 @@ I want a utility that can do coverage analysis on Perl code at least as well as 
 - [ ] Coverage for `PP` or Pure Perl code
   - [x] Find some upstream repos for coverage testing and comparison (more to be added later)
     - [Perl::Critic::Policy::PreferredModules](https://metacpan.org/dist/Perl-Critic-Policy-PreferredModules) by [ATOOMIC](https://metacpan.org/author/ATOOMIC).
-  - [ ] Create basic test fixture for unit testing purposes with branches/conditions
-  - [ ] Create and test Trace module
-    - [ ] compare the code donated by [ATOOMIC](https://metacpan.org/author/ATOOMIC) to `Devel::Trace`
+  - [x] Create basic test fixture for unit testing purposes with branches/conditions
+  - [ ] Create and test Trace module (based on `Devel::Trace`)
   - [ ] Branch/conditional coverage
 - [ ] Coverage for `xs` code
   - [x] Find some upstream repos for coverage testing and comparison (more to be added later)
     - [B::Cow](https://metacpan.org/dist/B-COW) by [ATOOMIC](https://metacpan.org/author/ATOOMIC).
-  - [ ] Does `Devel::Trace` or the donated tracer also trace `xs`?
+  - [ ] Does `Devel::Trace` also trace `xs`?
   - [ ] What causes `Devel::Cover` to be able to capture the `xs` line numbers?
 - [ ] Get the `Makefile` downloading the test repos for pipeline testing purposes
 - [ ] Create a test pipeline
