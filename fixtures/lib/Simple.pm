@@ -21,7 +21,7 @@ sub some_conditionals {
     
     if ($a && $a eq "bob") {
         push @$people, "alice";
-    } else if ( $a ) {
+    } elsif ( $a ) {
         push @$people, "bob";
     } else {
         push @$people, "charlie";
@@ -29,7 +29,7 @@ sub some_conditionals {
 
     if ($b && $a) {
         push @$things, "cryptography";
-    } else if ( $b == 42 && not defined $a ) {
+    } elsif ( $b == 42 && not defined $a ) {
         push @$things, "universe";
     } else {
         push @$things, "cars";
