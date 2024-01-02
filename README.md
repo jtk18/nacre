@@ -34,3 +34,7 @@ I want a utility that can do coverage analysis on Perl code at least as well as 
 - [ ] Create a test pipeline
 - [ ] Find a public large test set to compare the collation speed between `Devel::Cover` and `nacre`
 - [ ] Create comparison charts of collation speeds vs number of contributing tests
+
+### Running the Perl module manually
+
+`perl -I./lib/ -d:NacreTrace fixtures/t/Simple.t`
