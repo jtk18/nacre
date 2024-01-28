@@ -13,5 +13,8 @@ name = "nacre"
 path = "src/nacre/main.rs"
 
 [dependencies]
+anyhow = "1.0.79"
 clap = { version = "4", features = ["derive"] }
+crossbeam = "0.8"
 num_cpus = "1.16"
+tokio = { version = "1.35.1", features = ["full"] }

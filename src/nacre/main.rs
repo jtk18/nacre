@@ -1,4 +1,6 @@
+mod cover;
 mod opts;
+mod test_runner;
 
 use opts::Opts;
 
