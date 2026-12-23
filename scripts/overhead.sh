@@ -4,8 +4,11 @@
 #
 #   scripts/overhead.sh [Dist ...]       default: a representative set
 #
-# Set COLLECTOR to a -M switch to measure a different collector, e.g.
-#   COLLECTOR="-MDevel::Nacre=-db,{db}" scripts/overhead.sh Moo
+# Set COLLECTOR to the perl switches to measure a different collector, e.g.
+# Devel::Cover with nacre's accelerator:
+#   PERL5LIB=$PWD/perl/lib:$PERL5LIB \
+#     COLLECTOR="-MDevel::Cover=-db,{db},-silent,1 -MDevel::Nacre::Accel" \
+#     scripts/overhead.sh Moo
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
