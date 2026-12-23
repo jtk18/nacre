@@ -282,7 +282,7 @@ Findings:
    instead of 27s / 352s. Other suites spread the walk across Deparse
    generally and see no change. On perl 5.44 the hotspot has mostly gone:
    B::Deparse 1.89's `populate_curcvlex` differs only in a constant's name
-   (`PADNAMEf_OUR`), and with that change the add-on was identical in 867
+   (`PADNAMEf_OUR`), and with that change the add-on was identical in 682
    processes of six suites, but it saved only 5% of Template-Toolkit's CPU
    and nothing on Mojolicious. So it stays off there.
 3. **Runtime hook**: about 100ns per counted statement or branch (a tight
