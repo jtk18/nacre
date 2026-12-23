@@ -46,7 +46,8 @@ h1, h2 { font-family: var(--display); font-weight: 600; line-height: 1.15; margi
 code { font-family: var(--code); }
 .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.lede { max-width: 38ch; margin: .5rem 0 0; font: 1.5rem/1.3 var(--display); }
+.lede { margin: 1rem 0 0; font: 2.25rem/1.15 var(--display); }
+.missing { text-wrap: balance; margin: .875rem 0 0; max-width: 60ch; color: var(--soft); font-size: 1.0625rem; line-height: 1.6; }
 html:not(.scripted) .js { display: none; }
 
 /* index */
@@ -59,8 +60,8 @@ html:not(.scripted) .js { display: none; }
   align-items: start;
 }
 .index h1 { font-size: 1.125rem; color: var(--soft); }
-.index .lede { grid-column: 1; }
-.criteria { grid-column: 2; grid-row: 1 / span 2; border-collapse: collapse; }
+.index .lede, .index .missing { grid-column: 1; }
+.criteria { grid-column: 2; grid-row: 1 / span 3; border-collapse: collapse; }
 .criteria th { font-weight: 600; text-align: left; }
 .criteria th, .criteria td { padding: .2rem 0 .2rem 1.25rem; }
 .criteria th { padding-left: 0; }
@@ -133,8 +134,9 @@ button { font: inherit; color: inherit; }
   padding: .125rem .625rem; cursor: pointer;
 }
 .tools button:hover { border-color: var(--ink); }
-.file .lede { margin-top: 1.5rem; max-width: 80ch; font-size: 1.25rem; }
-.figures { display: flex; flex-wrap: wrap; gap: .25rem 2rem; margin: .75rem 0 1.5rem; }
+.file .lede { margin-top: 1.75rem; font-size: 1.75rem; }
+.file .missing { margin-top: .5rem; }
+.figures { display: flex; flex-wrap: wrap; gap: .25rem 2rem; margin: 1.25rem 0 2rem; }
 .figures div { display: flex; gap: .4rem; }
 .figures dt { font-weight: 600; }
 .figures dd { margin: 0; }
@@ -176,7 +178,7 @@ button { font: inherit; color: inherit; }
 @media (max-width: 40rem) {
   .index .intro, .index main, .index footer { padding-inline: 1rem; }
   .index .intro { padding-top: 1.5rem; }
-  .lede { font-size: 1.25rem; }
+  .lede { font-size: 1.75rem; }
   .criteria .means { display: none; }
   .subs div { grid-template-columns: 1fr; }
   .file .top, .file main { padding: 0 1.75rem 0 .75rem; }

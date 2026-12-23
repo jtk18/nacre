@@ -298,12 +298,23 @@ fn in_words(missed: usize, partial: usize, lines: usize) -> String {
             if p > 0 {
                 let _ = write!(
                     s,
-                    ", and {} only partly tested",
+                    ". {} only partly tested",
                     count_of(p, "more is", "more are")
                 );
             }
             s + "."
         }
+    }
+}
+
+/// The headline: the percentage, then on its own line what is missing.
+fn lede(total: Option<String>, missed: usize, partial: usize, lines: usize) -> String {
+    let words = in_words(missed, partial, lines);
+    match total {
+        Some(p) => {
+            format!("<p class=\"lede\">{p}% covered</p>\n<p class=\"missing\">{words}</p>\n")
+        }
+        None => format!("<p class=\"missing\">{words}</p>\n"),
     }
 }
 
@@ -318,12 +329,9 @@ impl Ctx<'_> {
 
         let _ = write!(
             b,
-            "<header class=\"intro\">\n<h1>{}</h1>\n<p class=\"lede\">{}{}</p>\n",
+            "<header class=\"intro\">\n<h1>{}</h1>\n{}",
             escape(&self.title),
-            percent(get("total"))
-                .map(|p| format!("Coverage is {p}%. "))
-                .unwrap_or_default(),
-            in_words(missed, partial, lines)
+            lede(percent(get("total")), missed, partial, lines)
         );
         if !self.shown.is_empty() {
             b.push_str("<table class=\"criteria\">\n<caption class=\"sr\">Coverage by kind</caption>\n<tbody>\n");
@@ -517,11 +525,9 @@ impl Ctx<'_> {
                 count_of(gaps.len(), "gap", "gaps")
             );
         }
-        b.push_str("</header>\n<main>\n<p class=\"lede\">");
-        if let Some(p) = percent(f.counts.and_then(|c| c.get("total"))) {
-            let _ = write!(b, "Coverage is {p}%. ");
-        }
-        let _ = writeln!(b, "{}</p>", in_words(missed, partial, lines));
+        b.push_str("</header>\n<main>\n");
+        let total = percent(f.counts.and_then(|c| c.get("total")));
+        b.push_str(&lede(total, missed, partial, lines));
         b.push_str("<dl class=\"figures\">");
         for (key, head, _) in &self.shown {
             let c = f.counts.and_then(|c| c.get(*key));
