@@ -27,6 +27,9 @@
 # Prints one line: name, runs, files, cover time, nacre time, speedup, result.
 set -euo pipefail
 
+# `cover` reads the one format it is set to, and prefers Sereal if installed
+export DEVEL_COVER_DB_FORMAT=${DEVEL_COVER_DB_FORMAT:-JSON}
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NACRE=${NACRE:-$ROOT/target/release/nacre}
 SRC=$(cd "$1" && pwd)
