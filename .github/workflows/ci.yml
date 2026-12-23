@@ -57,11 +57,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template-mb
       - name: Install Devel::Cover ${{ matrix.dc }}
         run: |
           cpanm -n --quiet -L ~/perl5 \
-            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal Template
+            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal Template Module::Build
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
       - name: Choose the JSON backend
@@ -76,6 +76,8 @@ jobs:
           command -v cover
       - run: cargo build --release --locked
       - run: scripts/fixtures.sh
+      - name: cover -test and gcov
+        run: scripts/xs.sh
       - name: Sereal and Storable databases
         run: |
           DB_FORMAT=Sereal scripts/fixtures.sh basic premerged multi
@@ -85,5 +87,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: fixture-compare-${{ matrix.os }}-perl${{ matrix.perl }}-dc${{ matrix.dc }}-${{ matrix.json == 'JSON::XS' && 'jsonxs' || 'cpanel' }}
-          path: corpus/fixtures/*/compare
+          path: |
+            corpus/fixtures/*/compare
+            corpus/xs
           if-no-files-found: ignore

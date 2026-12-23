@@ -31,14 +31,16 @@ locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 |---|---|---|
 | `cargo test` | unit tests, and golden tests on a checked-in database | seconds |
 | `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` | lint, formatting (CI enforces both) | seconds |
-| `scripts/fixtures.sh` | `cover` vs nacre on the fixture distribution, 18 scenarios | about a minute |
+| `scripts/fixtures.sh` | `cover` vs nacre on the fixture distribution, 20 comparisons | about a minute |
+| `scripts/xs.sh` | `cover -test` vs `nacre cover -test` on a distribution with XS code, gcov included | seconds |
 | `make corpus` | download 16 pinned CPAN distributions, install their test dependencies into `corpus/local`, and collect Devel::Cover data for each | about 3 minutes on 16 cores, once |
 | `make compare` | the fixtures, then `cover` vs nacre on every corpus distribution | a few minutes |
 | `make bench` | collation time and memory as Type-Tiny's runs are replicated 1–20x | a few minutes |
 | `make accel-check` | the accelerator's exactness, checked in every test process | about 15 minutes |
 | `make profile` | where Devel::Cover's collection time goes | slow |
 
-CI runs `cargo test`, clippy, fmt and `scripts/fixtures.sh` on every push
+CI runs `cargo test`, clippy, fmt, `scripts/fixtures.sh` and
+`scripts/xs.sh` on every push
 and pull request. The corpus comparison runs weekly and on demand
 (`.github/workflows/corpus.yml`).
 

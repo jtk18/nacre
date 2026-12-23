@@ -58,7 +58,46 @@ pub struct ReportCmd {
     /// Databases; the first is the one reported on (default cover_db).
     pub dbs: Vec<PathBuf>,
     #[command(flatten)]
+    pub dist: DistArgs,
+    #[command(flatten)]
     pub args: ReportArgs,
+}
+
+/// `cover -test` and `cover -gcov`.
+#[derive(Args, Debug, Clone)]
+pub struct DistArgs {
+    /// First delete the databases and run the distribution's own tests under
+    /// Devel::Cover (`./Build test` or `make test`), as `cover -test` does.
+    /// --coverage, --select and --ignore then say what to collect. `nacre
+    /// test` is faster. The exit status is that of the tests.
+    #[arg(long)]
+    pub test: bool,
+    /// With --test, add to the databases instead of deleting them.
+    #[arg(long)]
+    pub keep_db: bool,
+    /// Add coverage of C and XS code, with gcov and Devel::Cover's gcov2perl.
+    /// auto: if perl was compiled with gcc (or clang) and there is something
+    /// to add [default: auto with --test, else never]
+    #[arg(long, value_name = "WHEN", num_args = 0..=1, require_equals = true,
+          default_missing_value = "always")]
+    pub gcov: Option<GcovWhen>,
+    /// Run gcov in the directory of each file, for XS code in subdirectories.
+    #[arg(long)]
+    pub gcov_chdir: bool,
+    /// Don't add coverage of files outside the distribution, such as perl's
+    /// own headers (`gcov -r`).
+    #[arg(long)]
+    pub relative_only: bool,
+    /// The `make` to run the tests with [default: the one perl was built with]
+    #[arg(long, value_name = "PROG")]
+    pub make: Option<String>,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcovWhen {
+    Auto,
+    Always,
+    Never,
 }
 
 #[derive(Args, Debug, Clone)]

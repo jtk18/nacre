@@ -5,6 +5,7 @@
 //! the same summaries and reports as `cover`, much faster.
 
 pub mod cover;
+pub mod dist;
 pub mod perlfmt;
 pub mod report;
 pub mod test_runner;

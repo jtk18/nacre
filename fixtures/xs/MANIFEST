@@ -1,0 +1,6 @@
+Makefile.PL
+MANIFEST
+XSFixture.xs
+lib/Nacre/XSFixture.pm
+t/xs.t
+Build.PL

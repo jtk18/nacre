@@ -231,6 +231,9 @@ Inputs:
 * `scripts/corpus.sh`: 16 pinned CPAN dists (Type-Tiny, Mojolicious,
   PPI, Moo, Template-Toolkit with its XS stash, ...), tested under
   Devel::Cover.
+* `scripts/xs.sh`: `cover -test` and `nacre cover -test` each build and test
+  their own copy of `fixtures/xs`, a distribution with XS code, and must print
+  the same, exit the same and report the same coverage.
 * `scripts/fixtures.sh`: `fixtures/convoluted` (string evals with `#line`
   to real and missing files, generated accessors and constructors,
   AUTOLOAD/DESTROY/goto, fork with exit and `_exit`, signatures, lexical
@@ -284,7 +287,7 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 - [x] `-report html` (Html_minimal, `cover`'s default), as `html-classic`
 - [x] A new HTML report, `--report html` (below)
 - [x] vim, nvim and compilation reports, `-annotation git`, `-launch`
-- [ ] `-test`, gcov
+- [x] `-test`, and gcov by way of Devel::Cover's `gcov2perl`
 - [ ] Streaming parse of very large `cover.14` files
 - [x] Read Sereal and Storable databases
 

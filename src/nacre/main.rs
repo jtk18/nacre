@@ -12,14 +12,17 @@ use clap::Parser;
 
 use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::merge;
+use nacre::dist;
 use nacre::report::{self, editor::Editor};
 use nacre::test_runner::{self, TestOptions};
-use opts::{Command, DeleteArgs, MergeArgs, Opts, ReportArgs, RunArgs, TestArgs};
+use opts::{
+    Command, DeleteArgs, GcovWhen, MergeArgs, Opts, ReportArgs, ReportCmd, RunArgs, TestArgs,
+};
 
 fn main() -> ExitCode {
     let opts = Opts::parse_from(cover_compat(std::env::args().collect()));
     let result = match opts.command {
-        Command::Report(cmd) => do_report(&cmd.args, &cmd.dbs).map(|_| ExitCode::SUCCESS),
+        Command::Report(cmd) => do_cover(cmd),
         Command::Test(args) => do_test(&args),
         Command::Merge(args) => do_merge(&args).map(|_| ExitCode::SUCCESS),
         Command::Delete(args) => do_delete(&args).map(|_| ExitCode::SUCCESS),
@@ -48,6 +51,10 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         "prefer_lib",
         "ignore_covered_err",
         "launch",
+        "test",
+        "gcov",
+        "gcov_chdir",
+        "relative_only",
     ];
     // `=s` options: Getopt::Long takes the next argument as the value even
     // when it starts with "-" (as in `-coverage -time`).
@@ -59,6 +66,7 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         "ignore_re",
         "report",
         "annotation",
+        "make",
         "outputdir",
         "outputfile",
         "summarytitle",
@@ -67,9 +75,11 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         "report_c2",
     ];
     let mut out = argv[..2].to_vec();
+    out.push("--gcov=auto".into());
     let mut reports = false;
     let mut summary = true;
     let mut delete = false;
+    let mut keep = false;
     let mut silent = false;
     let mut rest = argv[2..].iter().peekable();
     while let Some(a) = rest.next() {
@@ -99,8 +109,8 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
             _ => value,
         };
         match name {
-            "delete" => delete = true,
-            "nodelete" | "no-delete" => delete = false,
+            "delete" => (delete, keep) = (true, false),
+            "nodelete" | "no-delete" => (delete, keep) = (false, true),
             "silent" => silent = true,
             "nosilent" | "no-silent" => silent = false,
             "write" => (reports, summary) = (true, false),
@@ -126,8 +136,16 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         if flag == "--summary" || flag == "--no-summary" {
             continue;
         }
-        if flag == "--no-launch" {
-            out.retain(|a| a != "--launch");
+        if flag == "--no-gcov" {
+            out.push("--gcov=never".into());
+            continue;
+        }
+        if matches!(
+            flag.as_str(),
+            "--no-launch" | "--no-test" | "--no-gcov-chdir" | "--no-relative-only"
+        ) {
+            let on = flag.replacen("--no-", "--", 1);
+            out.retain(|a| *a != on);
             continue;
         }
         out.push(match value {
@@ -146,21 +164,94 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
     if !summary {
         out.push("--no-summary".into());
     }
-    if !reports {
+    let test = out.iter().any(|a| a == "--test");
+    if test && keep {
+        out.push("--keep-db".into());
+    }
+    // `-write` alone reports nothing, unless there are tests to run
+    let chosen = |a: &String| a.starts_with("--report=") || a == "--json";
+    if !reports || test && !out.iter().any(chosen) {
         out.push("--report=html-classic".into());
     }
     out
 }
 
-pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
-    let t0 = Instant::now();
-    let (main_db, extra): (PathBuf, Vec<PathBuf>) = match &args.db.db {
+/// The database to report on, and any to merge into it.
+fn databases(args: &ReportArgs, dbs: &[PathBuf]) -> (PathBuf, Vec<PathBuf>) {
+    match &args.db.db {
         Some(db) => (db.clone(), dbs.to_vec()),
         None => match dbs.split_first() {
             Some((first, rest)) => (first.clone(), rest.to_vec()),
             None => (PathBuf::from("cover_db"), Vec::new()),
         },
+    }
+}
+
+/// `nacre report`: run the tests and gcov if asked to, then report.
+fn do_cover(mut cmd: ReportCmd) -> Result<ExitCode> {
+    let d = &cmd.dist;
+    let args = &mut cmd.args;
+    let (main_db, extra) = databases(args, &cmd.dbs);
+    let db = report::rel2abs(&main_db)?;
+    let mut status = 0;
+
+    let when = d.gcov.unwrap_or(if d.test {
+        GcovWhen::Auto
+    } else {
+        GcovWhen::Never
+    });
+    if d.test {
+        let coverage = report::parse_coverage(&args.coverage)?;
+        let config = dist::perl_config()?;
+        let gcov = when == GcovWhen::Always || when == GcovWhen::Auto && config.gcc;
+        if !d.keep_db {
+            let dbs = std::iter::once(PathBuf::from(&db)).chain(extra).collect();
+            let silent = args.silent;
+            do_delete(&DeleteArgs { dbs, silent })?;
+        }
+        status = dist::run_tests(
+            &db,
+            &dist::Collect {
+                coverage: &coverage,
+                select: &args.select,
+                ignore: &args.ignore,
+                select_re: &args.select_re,
+                ignore_re: &args.ignore_re,
+            },
+            d.make.as_deref().unwrap_or(&config.make),
+            gcov,
+        )?;
+        // these have done their work
+        args.select.clear();
+        args.select_re.clear();
+        args.ignore.clear();
+    }
+    let gcov = match when {
+        GcovWhen::Never => false,
+        // most code has no C, so look before asking perl
+        GcovWhen::Auto => dist::has_gcov_data() && dist::perl_config()?.gcc,
+        GcovWhen::Always => true,
     };
+    if gcov && (d.test || main_db.is_dir()) {
+        dist::gcov(
+            &db,
+            &dist::Gcov {
+                ignore_re: &args.ignore_re,
+                chdir: d.gcov_chdir,
+                relative_only: d.relative_only,
+            },
+        )?;
+    }
+    if d.test && !main_db.is_dir() {
+        anyhow::bail!("the tests left no coverage in {db}");
+    }
+    do_report(&cmd.args, &cmd.dbs)?;
+    Ok(ExitCode::from(status))
+}
+
+pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
+    let t0 = Instant::now();
+    let (main_db, extra) = databases(args, dbs);
     let abs_db = report::rel2abs(&main_db)?;
     if !main_db.is_dir() {
         anyhow::bail!("Can't open database {abs_db}");

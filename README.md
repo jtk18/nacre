@@ -205,10 +205,14 @@ For `cover`'s own pages, use `--report html-classic`.
   `-report_c2`), `-write`, `-delete`, `-annotation git` (text report),
   `-launch` (HTML reports), and extra databases. As with `cover`,
   `nacre cover` without `-report` writes HTML.
+- **`cover -test`** works too, with coverage of XS and C code through gcov
+  (`-gcov`, `-gcov_chdir`, `-relative_only`, `-make`). It runs `make test`
+  or `./Build test` as they are; `nacre test` runs the tests in parallel but
+  doesn't build anything or call gcov.
 - **Databases:** JSON, Sereal and Storable. `nacre merge` and
   `-write` take JSON only.
-- **Not yet:** `-test`, `-gcov`, and the `html_basic` and `html_subtle`
-  reports.
+- **Not yet:** the `html_basic` and `html_subtle` reports, and the options
+  that edit lists of uncoverable code (`-add_uncoverable_point` and the like).
 - **Devel::Cover:** checked against 1.51 and 1.52. With another version,
   run `nacre compare` (or `make compare`) and see whether the outputs match.
 - **SonarQube:** the XML matches Devel::Cover::Report::SonarGeneric 0.7,
