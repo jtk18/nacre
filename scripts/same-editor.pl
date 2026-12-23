@@ -7,7 +7,8 @@
 # Ignored: the comment saying what wrote the file; the order of the runs
 # listed, random in `cover`'s when they started together; that of the criteria,
 # which is that of a Perl hash in `cover`'s; and its "total" criterion, which
-# never has any lines.
+# never has any lines. So are spaces at the ends of lines, where versions of
+# Devel::Cover differ.
 use strict;
 use warnings;
 
@@ -20,6 +21,7 @@ sub script {
   $s =~ s{\A\n((?:\n(?:"|--) Run: .*\n(?:(?:"|--) .*\n)+\n)+)}
          {join "", sort split /(?<=\n\n)(?=\n)/, $1}e
     or die "$file: no runs\n";
+  $s =~ s/ +$//mg;
   # the list of criteria, on one line after "types ="
   $s =~ s{^((?:let s:|local )types = [\[\{])( ".*",)}
          {$1 . join ",", sort grep !/"total/, split /,/, $2}me

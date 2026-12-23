@@ -127,6 +127,7 @@ lists() { # tool command...
   extras "$t" text_
   "$@" -silent -nosummary -report compilation "$WORK/$t/text_db" ${X[@]+"${X[@]}"} \
     ${ARGS[@]+"${ARGS[@]}"} >"$WORK/$t.compilation" 2>/dev/null || true
+  [[ $t == dc ]] && set -- "$ROOT/scripts/cover-editor.pl" "$COVER"
   for r in $EDITORS; do
     PERL5LIB=$EDITOR_LIB "$@" -nosummary -report $r -outputdir "$WORK/$t/editor" \
       "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} >"$WORK/$t.$r.stdout" 2>/dev/null || true

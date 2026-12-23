@@ -201,7 +201,9 @@ These are reproduced unless noted, so output stays identical.
    line with several criteria shows the last of pod, subroutine, statement,
    branch and condition, but the script lists them in a Perl hash's order,
    which changes from run to run. nacre keeps to the documented order, in vim
-   and nvim.
+   and nvim. In Devel::Cover 1.52 neither report works with Template Toolkit
+   3.107: `cover` dies with "Too many arguments for subroutine" and writes
+   nothing (`scripts/cover-editor.pl` gets it going for the comparison).
 
 ## How it's verified
 
