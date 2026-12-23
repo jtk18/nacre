@@ -76,12 +76,14 @@ pub struct ReportArgs {
     /// sonargeneric: SonarQube generic coverage XML, as
     /// Devel::Cover::Report::SonarGeneric writes it (cover_db/sonar_generic.xml
     /// under the current directory, or in --outputdir if given);
+    /// html: what the tests leave out, by file and line, starting at
+    /// html/index.html in the output directory;
     /// html-classic: the pages `cover -report html` writes, starting at
     /// coverage.html in the output directory;
     /// sonarsummary: SonarQube's coverage measures per file next to
     /// Devel::Cover's total, on stdout.
     #[arg(long, value_name = "FORMAT", ignore_case = true,
-          value_parser = ["json", "text", "html-classic", "sonargeneric", "sonarsummary"])]
+          value_parser = ["json", "text", "html", "html-classic", "sonargeneric", "sonarsummary"])]
     pub report: Vec<String>,
     /// Same as --report json.
     #[arg(long)]
@@ -130,15 +132,16 @@ pub struct ReportArgs {
     pub verbose: bool,
 }
 
-/// Options of the html-classic report, as `cover -report html` has them.
+/// Options of the HTML reports, most of them `cover -report html`'s.
 #[derive(Args, Debug, Clone)]
 pub struct HtmlArgs {
     /// html-classic: name of the main page.
     #[arg(long, default_value = "coverage.html", value_name = "FILE")]
     pub outputfile: String,
-    /// html-classic: heading of the main page.
-    #[arg(long, default_value = "Coverage Summary", value_name = "TEXT")]
-    pub summarytitle: String,
+    /// html, html-classic: heading of the main page [default: the
+    /// distribution's name, or "Coverage Summary" for html-classic]
+    #[arg(long, value_name = "TEXT")]
+    pub summarytitle: Option<String>,
     /// html-classic: leave out pod and blank lines.
     #[arg(long)]
     pub no_html_pod: bool,

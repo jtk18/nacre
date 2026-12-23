@@ -205,6 +205,39 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                 );
                 out.write_all(&text)?;
             }
+            "html" => {
+                let summary = nacre::cover::summary::calculate(
+                    &cover,
+                    &nacre::cover::summary::SummaryOptions {
+                        criteria: show.clone(),
+                        files: Some(files.clone()),
+                        ignore_covered_err: args.ignore_covered_err,
+                        pod: args.pod,
+                    },
+                );
+                // like the summary, report pod only when asked to
+                let show: Vec<String> = show
+                    .iter()
+                    .filter(|c| *c != "pod" || args.pod)
+                    .cloned()
+                    .collect();
+                let path = report::html::write(
+                    &cover,
+                    &summary,
+                    &report::html::Options {
+                        outputdir: Path::new(&outputdir),
+                        files: &files,
+                        show: &show,
+                        ignore_covered_err: args.ignore_covered_err,
+                        base: &args.db.base,
+                        date: &nacre::perlfmt::local_date(),
+                        title: args.html.summarytitle.as_deref(),
+                    },
+                )?;
+                if !args.silent {
+                    writeln!(out, "HTML report written to {}", path.display())?;
+                }
+            }
             "html-classic" => {
                 let h = &args.html;
                 let summary = nacre::cover::summary::calculate(
@@ -231,7 +264,10 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         date: &nacre::perlfmt::local_date(),
                         layout: &report::classic::Layout {
                             outputfile: h.outputfile.clone(),
-                            title: h.summarytitle.clone(),
+                            title: h
+                                .summarytitle
+                                .clone()
+                                .unwrap_or_else(|| "Coverage Summary".into()),
                             pod: !h.no_html_pod,
                             data: h.data,
                             unified: h.unified,

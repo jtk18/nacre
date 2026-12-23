@@ -3,6 +3,8 @@
 pub mod classic;
 mod entities;
 pub mod files;
+pub mod html;
+mod notes;
 pub mod sonar;
 pub mod text;
 pub mod truth_table;

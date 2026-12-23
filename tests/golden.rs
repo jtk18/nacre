@@ -144,6 +144,92 @@ fn convoluted_after_nacre_merge_matches_cover() {
     assert_eq!(normalized(&report::json(&cover, false, false)), want_json);
 }
 
+/// The HTML report has no counterpart in `cover` to equal, so check that it
+/// agrees with the summary and hangs together: a file has gaps exactly when
+/// something in it is untested, every partly tested line says why, and
+/// every link leads somewhere.
+#[test]
+fn html_report_agrees_with_the_summary() {
+    use nacre::cover::summary::{calculate, SummaryOptions};
+    let db = root().join("tests/golden/convoluted/cover_db");
+    let (cover, _) = load(&opts(&db)).unwrap();
+    let files: Vec<String> = cover.files.keys().cloned().collect();
+    let show: Vec<String> = cover
+        .collected
+        .iter()
+        .filter(|c| *c != "pod")
+        .cloned()
+        .collect();
+    let summary = calculate(
+        &cover,
+        &SummaryOptions {
+            criteria: show.clone(),
+            files: Some(files.clone()),
+            ..Default::default()
+        },
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let index = report::html::write(
+        &cover,
+        &summary,
+        &report::html::Options {
+            outputdir: tmp.path(),
+            files: &files,
+            show: &show,
+            ignore_covered_err: false,
+            base: &root().join("fixtures/convoluted"),
+            date: "2025-01-01 00:00:00",
+            title: Some("A <title>"),
+        },
+    )
+    .unwrap();
+    let dir = index.parent().unwrap();
+    let text = fs::read_to_string(&index).unwrap();
+    assert!(text.contains("<h1>A &lt;title&gt;</h1>"));
+
+    let row =
+        regex::Regex::new(r#"<th scope="row"><a href="(files/[^"]+)">.*?data-v="(\d+)""#).unwrap();
+    let mut seen = 0;
+    for r in row.captures_iter(&text) {
+        let page = fs::read_to_string(dir.join(&r[1])).unwrap();
+        let gaps = page.contains("<div class=\"l m") || page.contains("<div class=\"l p");
+        assert_eq!(gaps, &r[2] != "0", "{}", &r[1]);
+        for (i, l) in page.lines().enumerate() {
+            if l.starts_with("<div class=\"l p") {
+                let next = page.lines().nth(i + 1).unwrap();
+                assert!(next.starts_with("<div class=\"w p\">"), "{}: {l}", &r[1]);
+            }
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, files.len());
+
+    let link = regex::Regex::new(r##"href="([^"#]*)(?:#([^"]+))?""##).unwrap();
+    let mut pages: Vec<PathBuf> = fs::read_dir(dir.join("files"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    pages.push(index.clone());
+    for p in &pages {
+        let text = fs::read_to_string(p).unwrap();
+        for l in link.captures_iter(&text) {
+            if l[1].starts_with("https:") {
+                continue;
+            }
+            let to = if l[1].is_empty() {
+                p.clone()
+            } else {
+                p.parent().unwrap().join(&l[1])
+            };
+            let target = fs::read_to_string(&to).unwrap_or_else(|_| panic!("{p:?}: {}", &l[0]));
+            if let Some(id) = l.get(2) {
+                let id = format!("id=\"{}\"", id.as_str());
+                assert!(target.contains(&id), "{p:?}: {}", &l[0]);
+            }
+        }
+    }
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for e in fs::read_dir(from).unwrap() {

@@ -172,6 +172,15 @@ These are reproduced unless noted, so output stays identical.
    `method foo { ... }` is missing from the database, called or not, while
    `method foo () { ... }` is recorded. An untested one doesn't lower the
    percentages. nacre reports what the database holds, as `cover` does.
+12. **Short-circuits are credited to the innermost operator only.** In
+   `if ($a && $b) { ... }` without an `else`, the branch isn't counted as
+   false when `$a` is false, only when `$b` is: called with (0, 0) and
+   (1, 1) it reads 1 true, 0 false, and with (0, 0) alone 0 and 0. In the
+   same way `$a && $b && $c` with a false `$a` counts nothing for the outer
+   `&&`. The reports that match `cover` show these counts as they are.
+13. **The text report's headings for `and` with a constant right side are
+   swapped.** For `$x && 1` it heads the columns `l` and `!l`, but the first
+   counts the times `$x` was false. nacre's text report prints the same.
 
 ## How it's verified
 
@@ -246,10 +255,33 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 ### Not yet
 - [ ] `-write` (write the merged database elsewhere)
 - [x] `-report html` (Html_minimal, `cover`'s default), as `html-classic`
-- [ ] A new HTML report
+- [x] A new HTML report, `--report html` (below)
 - [ ] vim, compilation, `-annotation`, `-launch`, `-test`, `-delete`, gcov
 - [ ] Streaming parse of very large `cover.14` files
 - [x] Read Sereal and Storable databases
+
+### The HTML report
+
+`report/html.rs` writes the pages and `report/notes.rs` the words. Some
+decisions behind them:
+
+- **Percentages come from the same summary as `cover`'s**, so the reports never
+  disagree. Lines are classed separately: never ran, partly tested (some
+  criterion has an error there) or tested.
+- **Colour marks what is missing.** Tested code is pale, so gaps stand out
+  even in a file that is 98% covered. The two gap colours stay apart
+  for colour-blind readers and also differ in shape (solid or dashed, full
+  or part height).
+- **Strips never hide a gap.** Each of up to 200 segments shows the worst line in
+  it, so a single untested line in 10,000 is still visible.
+- **Notes speak about one operand at a time.** Perl evaluates the right side
+  of `$a && $b` only when `$a` is true, so "`$a` true and `$b` false never
+  happened" is said as "`$b` was never false". A condition that is an
+  operand of another gets no note of its own value: its parts say it.
+- **Notes don't claim what didn't happen.** Branch counts alone aren't enough
+  for that (quirk 12), so each claim is checked against the line's
+  condition counts. Where those can't settle it, the note says "was never
+  *counted* as false".
 
 ### Phase 3: collection (Devel::Cover's tracker)
 

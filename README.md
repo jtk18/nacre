@@ -147,6 +147,7 @@ nacre test -l --batch 50 --timeout 600 --isolation isolation.txt t/
 # Report on a database Devel::Cover already wrote (run from the dist dir)
 nacre report                     # summary table, same as `cover`
 nacre report --json              # also cover_db/cover.json, as `cover -report json`
+nacre report --report html       # what isn't tested, and where: cover_db/html/index.html
 nacre report --report html-classic   # the pages `cover -report html` writes
 nacre report --report text --select-re '^lib/' --coverage stmt,bran
 nacre report cover_db other_db   # merge another database in, as `cover cover_db other_db`
@@ -174,6 +175,22 @@ nacre report
 
 `nacre compare` writes `report.md` and `report.json` with numbers only: no
 file or test names, so they are safe to share even for private code.
+
+### The HTML report
+
+`--report html` starts from what your tests leave out:
+
+- **The first page** lists files with the most untested first, each with a
+  strip that shows whereabouts in the file the gaps are, and the subs that
+  were never called.
+- **A file's page** shows its source with a note under each line that is only
+  partly tested, in words: "`$x` was never false", "`$y` was never reached".
+  *Next gap* (or the `n` key) steps through them, *Only show gaps* hides
+  the rest, and the map at the edge shows where you are.
+
+The percentages are Devel::Cover's. The pages are plain files that open from
+disk, follow your light or dark setting and can be read without JavaScript.
+For `cover`'s own pages, use `--report html-classic`.
 
 ## Compatibility
 
@@ -212,7 +229,7 @@ file or test names, so they are safe to share even for private code.
 nacre is young (0.x) and its command-line options may still change.
 
 Next:
-- An HTML report that is easier to use than `cover`'s, and `-write`.
+- `-write` and the rest of `cover`'s options.
 - Faster collection: a replay cache for Devel::Cover's end-of-process walk
   (see [docs/DESIGN.md](docs/DESIGN.md), phase 3).
 - Scheduling the slowest test files first.
