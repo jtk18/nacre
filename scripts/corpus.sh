@@ -53,7 +53,7 @@ perl_env() {
   export PATH="$CORPUS/local/bin:$PATH"
   export PERL_MM_USE_DEFAULT=1 AUTOMATED_TESTING=1 NONINTERACTIVE_TESTING=1
   # macOS system perl wants arm64e, which newer SDK linkers reject; building
-  # XS deps needs a plain arch (and possibly an older SDKROOT, see DEV_SETUP.md).
+  # XS deps needs a plain arch (and possibly an older SDKROOT, see CONTRIBUTING.md).
   if [[ $(uname) == Darwin ]]; then
     export ARCHFLAGS=${ARCHFLAGS:-"-arch $(uname -m)"}
   fi

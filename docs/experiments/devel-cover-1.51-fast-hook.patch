@@ -1,3 +1,10 @@
+Experimental patch to Devel::Cover 1.51's Cover.xs (see docs/DESIGN.md,
+phase 3). It modifies Devel::Cover, so unlike the rest of this repository
+it is offered under Devel::Cover's own licence (the same terms as Perl:
+the Artistic License or the GNU GPL), not MIT.
+
+Apply in a Devel-Cover-1.51 source tree with: patch -p1 < this-file
+
 --- a/Cover.xs
 +++ b/Cover.xs
 @@ -254,8 +254,113 @@

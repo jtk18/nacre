@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # nacre must produce exactly what `cover` produces: run the convoluted
+  # fixture distribution through every scenario in scripts/fixtures.sh and
+  # compare cover.json, stdout, the text report and SonarGeneric XML.
+  parity:
+    name: Same as cover (perl ${{ matrix.perl }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental || false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Cpanel::JSON::XS is what JSON::MaybeXS picks on a fresh install
+          - { os: ubuntu-24.04, perl: "5.38", dc: "1.52", json: Cpanel::JSON::XS }
+          - { os: ubuntu-24.04, perl: "5.38", dc: "1.51", json: Cpanel::JSON::XS }
+          - { os: ubuntu-24.04, perl: "5.38", dc: "1.52", json: JSON::XS }
+          - { os: macos-15, perl: "5.34", dc: "1.51", json: JSON::XS }
+          - { os: ubuntu-24.04, perl: "5", dc: "1.52", json: Cpanel::JSON::XS, experimental: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shogo82148/actions-setup-perl@v1
+        id: perl
+        with:
+          perl-version: ${{ matrix.perl }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache Perl modules
+        uses: actions/cache@v6
+        with:
+          path: ~/perl5
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7
+      - name: Install Devel::Cover ${{ matrix.dc }}
+        run: |
+          cpanm -n --quiet -L ~/perl5 \
+            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7
+          echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+      - name: Choose the JSON backend
+        if: matrix.json == 'JSON::XS'
+        # JSON::MaybeXS uses JSON::XS when it is already loaded
+        run: echo "PERL5OPT=-mJSON::XS" >> "$GITHUB_ENV"
+      - name: Versions
+        run: |
+          perl -v | sed -n 2p
+          perl -MDevel::Cover::DB -e 'print "Devel::Cover $Devel::Cover::DB::VERSION\n"'
+          perl -e 'require JSON::MaybeXS; print "JSON backend: ", JSON::MaybeXS::JSON(), "\n"'
+          command -v cover
+      - run: cargo build --release --locked
+      - run: scripts/fixtures.sh
+      - name: Keep the differences
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fixture-compare-${{ matrix.os }}-perl${{ matrix.perl }}-dc${{ matrix.dc }}-${{ matrix.json == 'JSON::XS' && 'jsonxs' || 'cpanel' }}
+          path: corpus/fixtures/*/compare
+          if-no-files-found: ignore

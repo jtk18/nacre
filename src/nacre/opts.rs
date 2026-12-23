@@ -3,7 +3,12 @@ use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(author, version, args_override_self = true)]
+#[command(
+    author,
+    version,
+    args_override_self = true,
+    after_help = "`nacre cover [cover's options] [DBS]` takes `cover`'s own option spelling\n(-report text, -select_re ^lib/, -nosummary, ...) and runs `nacre report`."
+)]
 /// A Perl test runner and coverage utility.
 pub struct Opts {
     #[command(subcommand)]

@@ -154,6 +154,14 @@ These are reproduced unless noted, so output stays identical.
    nacre does not change this; `Devel::Nacre::StableOrder`
    (`perl/lib`, harness only) breaks the ties by file, compile order (`cop_seq`) and
    op tree, so that two collectors can be compared.
+10. **The JSON depends on the backend.** Devel::Cover writes through
+   JSON::MaybeXS, which uses Cpanel::JSON::XS if it is installed (it is on
+   a fresh install) and JSON::XS otherwise. Cpanel::JSON::XS writes a
+   scalar Perl last used as a number as a JSON number, so the condition
+   `$x || 1` is stored as `"right": 1` where JSON::XS writes `"right": "1"`.
+   `cover` reads both as the string "1". nacre reads every text field that
+   way; a reader expecting a string would stop at that entry and drop
+   every condition after it. CI checks both backends.
 
 ## How it's verified
 

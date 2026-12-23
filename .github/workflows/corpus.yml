@@ -1,0 +1,63 @@
+name: CPAN corpus
+
+# `cover` vs nacre on the 16 pinned CPAN distributions in scripts/corpus.sh
+# (their real test suites, run under Devel::Cover). Slower than CI, so
+# weekly and on demand.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compare:
+    name: cover vs nacre (perl 5.38, Devel::Cover ${{ matrix.dc }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        dc: ["1.51", "1.52"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shogo82148/actions-setup-perl@v1
+        id: perl
+        with:
+          perl-version: "5.38"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache Perl modules
+        uses: actions/cache@v6
+        with:
+          path: ~/perl5
+          key: perl5-ubuntu-24.04-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7
+      - name: Cache corpus downloads and dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            corpus/tarballs
+            corpus/local
+          key: corpus-${{ steps.perl.outputs.perl-hash }}-${{ hashFiles('scripts/corpus.sh') }}
+      - name: Install Devel::Cover ${{ matrix.dc }}
+        run: |
+          cpanm -n --quiet -L ~/perl5 \
+            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7
+          echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
+          echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
+      - run: cargo build --release --locked
+      - name: Fetch the distributions and collect coverage
+        run: make corpus
+      - name: Compare
+        run: make compare
+      - name: Keep the differences
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: corpus-compare-dc${{ matrix.dc }}
+          path: /tmp/nacre-compare-*
+          if-no-files-found: ignore

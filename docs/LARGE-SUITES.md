@@ -2,7 +2,7 @@
 
 This is the guide for measuring nacre on a suite of thousands of test files
 (10,000+): batched runs, tests that interfere with each other, your own
-multiplexer, and what to send back.
+multiplexer, and which outputs are safe to share.
 
 ## The comparison run
 
@@ -34,14 +34,15 @@ are compared like for like.
 In `--out`:
 
 * `report.md`: numbers only (times, CPU, memory, counts, verdicts). No file
-  or test names. **This is the file to send back.**
+  or test names, so it is safe to share (in an issue, say).
 * `report.json`: the same numbers, machine-readable.
 * `details.txt`: names of failing, batch-sensitive and flaky tests, and of
-  processes where the check found a difference. Stays with you.
+  processes where the check found a difference. Keep it private if your
+  code is.
 * `<step>/db`: the coverage database. `<step>/results.json` holds per-test
   results and timings. Also `<step>/failures.txt` (test output),
   `<step>/batch-sensitive.isolation`, and `check/forkcheck.log`. All of
-  these contain names; they stay with you.
+  these contain names; don't share them if your code is private.
 * `report/`: the `cover` and `nacre cover` outputs being compared, and
   `sonar-summary.txt`.
 

@@ -28,9 +28,32 @@ pub struct Structure {
     /// `[line, {left, op, right, type}]` for each condition
     pub condition: Option<Vec<Located<ConditionInfo>>>,
     /// `[line, name]` for each subroutine
-    pub subroutine: Option<Vec<Located<Option<String>>>>,
+    pub subroutine: Option<Vec<Located<Text>>>,
     /// `[line, name]` for each pod-covered sub
-    pub pod: Option<Vec<Located<Option<String>>>>,
+    pub pod: Option<Vec<Located<Text>>>,
+}
+
+/// A text field as Perl sees it once decoded. Which JSON::MaybeXS backend
+/// Devel::Cover writes with changes the JSON: Cpanel::JSON::XS (the one a
+/// fresh install picks) writes a scalar that Perl last used as a number as
+/// a JSON number, so the condition `$x || 1` is stored with `"right": 1`
+/// where JSON::XS writes `"right": "1"`. `cover` reads both as "1".
+fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Null => None,
+        v => Some(crate::perlfmt::perl_str(&v)),
+    })
+}
+
+/// A sub's name, read as [`text`] reads text.
+#[derive(Debug, Clone, Default)]
+pub struct Text(pub Option<String>);
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        text(d).map(Text)
+    }
 }
 
 /// A `[line, info]` pair. Missing or malformed entries decode as no line,
@@ -66,15 +89,19 @@ impl<'de, T: Deserialize<'de> + Default> Deserialize<'de> for Located<T> {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BranchInfo {
+    #[serde(default, deserialize_with = "text")]
     pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ConditionInfo {
+    #[serde(default, deserialize_with = "text")]
     pub left: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub op: Option<String>,
+    #[serde(default, deserialize_with = "text")]
     pub right: Option<String>,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "text")]
     pub type_: Option<String>,
 }
 
@@ -125,4 +152,31 @@ pub fn file_digest(path: &Path) -> Option<String> {
         h.update(&buf[..n]);
     }
     Some(format!("{:x}", h.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cpanel::JSON::XS writes numeric-looking text as JSON numbers; that
+    /// must not end the list of conditions (as a malformed entry would).
+    #[test]
+    fn numbers_in_text_fields() {
+        let s: Structure = serde_json::from_str(
+            r#"{"condition":[[1,{"left":"$x","op":"||","right":1,"type":"or_2"}],
+                             [2,{"left":"$y","op":"&&","right":0.5,"type":"and_3"}]],
+                "branch":[[5,{"text":10}]],
+                "subroutine":[[3,"f"],[4,7]]}"#,
+        )
+        .unwrap();
+        let c = s.condition.unwrap();
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].line, c[1].line), (Some(1), Some(2)));
+        assert_eq!(c[0].info.right.as_deref(), Some("1"));
+        assert_eq!(c[1].info.right.as_deref(), Some("0.5"));
+        assert_eq!(s.branch.unwrap()[0].info.text.as_deref(), Some("10"));
+        let subs = s.subroutine.unwrap();
+        assert_eq!(subs[1].line, Some(4));
+        assert_eq!(subs[1].info.0.as_deref(), Some("7"));
+    }
 }

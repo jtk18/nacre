@@ -3,8 +3,12 @@ name = "nacre"
 version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/jtk18/nacre"
-authors = ["Jason Kiniry <4175622+jtk18@users.noreply.github.com"]
-description = "A Perl coverage utility."
+authors = ["Jason Kiniry <4175622+jtk18@users.noreply.github.com>"]
+description = "Fast, drop-in collation and reporting for Perl's Devel::Cover, plus a batching test runner"
+license = "MIT"
+readme = "README.md"
+keywords = ["perl", "coverage", "devel-cover", "sonarqube", "testing"]
+categories = ["development-tools::testing", "command-line-utilities"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

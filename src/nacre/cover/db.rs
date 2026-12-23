@@ -621,7 +621,7 @@ fn add_criterion(
                 let (s, fresh): (&mut Subroutine, _) = slot(cc, l, n);
                 s.count = s.count.saturating_add(c[i]);
                 if fresh {
-                    s.name = infos[i].info.clone();
+                    s.name = infos[i].info.0.clone();
                 }
                 if !truthy_opt(&s.uncoverable) {
                     if let Some(class) = simple_class(uc, l, n) {
