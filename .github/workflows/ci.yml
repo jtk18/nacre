@@ -39,7 +39,6 @@ jobs:
   parity:
     name: Same as cover (perl ${{ matrix.perl }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +48,7 @@ jobs:
           - { os: ubuntu-24.04, perl: "5.38", dc: "1.51", json: Cpanel::JSON::XS }
           - { os: ubuntu-24.04, perl: "5.38", dc: "1.52", json: JSON::XS }
           - { os: macos-15, perl: "5.34", dc: "1.51", json: JSON::XS }
-          - { os: ubuntu-24.04, perl: "5", dc: "1.52", json: Cpanel::JSON::XS, experimental: true }
+          - { os: ubuntu-24.04, perl: "5.44", dc: "1.52", json: Cpanel::JSON::XS }
     steps:
       - uses: actions/checkout@v7
       - uses: shogo82148/actions-setup-perl@v1

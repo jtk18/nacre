@@ -74,8 +74,9 @@ does.
 - **The accelerator** (`Devel::Nacre::Accel`) removes one B::Deparse hotspot
   from Devel::Cover's end-of-process walk. It halves Template-Toolkit's run
   and leaves the database identical: checked in every process of these five
-  suites. For now it only switches on with B::Deparse 1.57 (perl 5.34), the
-  version it has been checked against; on other perls it does nothing.
+  suites. It only switches on with B::Deparse 1.57 (perl 5.34), the version
+  it has been checked against. Perl 5.44 hardly needs it: there it saved 5%
+  on Template-Toolkit and nothing on Mojolicious.
 - **Batching** (`--batch N`) runs up to N test files one after another in a
   single perl process, so the end-of-process walk is paid once per batch.
   Between tests it puts back what it can, and a test that fails in a batch is
@@ -204,7 +205,6 @@ nacre is young (0.x) and its command-line options may still change.
 
 Next:
 - HTML reports and `-write`.
-- The accelerator on newer perls (B::Deparse after 1.57).
 - Faster collection: a replay cache for Devel::Cover's end-of-process walk
   (see [docs/DESIGN.md](docs/DESIGN.md), phase 3).
 - Scheduling the slowest test files first.

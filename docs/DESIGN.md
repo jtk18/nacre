@@ -162,6 +162,12 @@ These are reproduced unless noted, so output stays identical.
    `cover` reads both as the string "1". nacre reads every text field that
    way; a reader expecting a string would stop at that entry and drop
    every condition after it. CI checks both backends.
+11. **`class` methods without a signature are invisible** (seen with
+   Devel::Cover 1.52 on perl 5.44). `check_file` skips a sub whose first op
+   isn't a COP, and such a method starts with `methstart`. So
+   `method foo { ... }` is missing from the database, called or not, while
+   `method foo () { ... }` is recorded. An untested one doesn't lower the
+   percentages. nacre reports what the database holds, as `cover` does.
 
 ## How it's verified
 
@@ -187,7 +193,9 @@ Inputs:
   AUTOLOAD/DESTROY/goto, fork with exit and `_exit`, signatures, lexical
   subs, package blocks, source filters, overload, tie, formats, `__DATA__`,
   identical files at three paths, spaces and non-ASCII in paths, tests
-  that die, `exit 3`, `_exit`, `chdir`, or spawn covered subprocesses).
+  that die, `exit 3`, `_exit`, `chdir`, or spawn covered subprocesses, and
+  the syntax new in perl 5.38, 5.40, 5.42 and 5.44, whose tests skip
+  themselves on older perls).
   It runs them in scenarios: parallel, serial, `+ignore ^t/`, a source
   edited between runs, edit-and-revert, a pre-merged `cover.14` plus new
   runs, a source deleted after the run, `-ignore_covered_err`, a DB
@@ -272,7 +280,11 @@ Findings:
    Template-Toolkit's walk drops from 482s to 157s, and `nacre test`
    (which loads it by default) runs that suite in 14s wall / 175s CPU
    instead of 27s / 352s. Other suites spread the walk across Deparse
-   generally and see no change.
+   generally and see no change. On perl 5.44 the hotspot has mostly gone:
+   B::Deparse 1.89's `populate_curcvlex` differs only in a constant's name
+   (`PADNAMEf_OUR`), and with that change the add-on was identical in 867
+   processes of six suites, but it saved only 5% of Template-Toolkit's CPU
+   and nothing on Mojolicious. So it stays off there.
 3. **Runtime hook**: about 100ns per counted statement or branch (a tight
    loop runs 14.5x slower). The `time` criterion, collected by default,
    costs about 40% of that (a clock read and a second keyed hash update per
