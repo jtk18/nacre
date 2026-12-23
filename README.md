@@ -88,7 +88,7 @@ does.
 
 Every change is checked against `cover` itself (`make compare`). The
 fixtures run in CI on every push, on macOS and Linux, against Devel::Cover
-1.51 and 1.52, perl 5.34 and 5.38, and both JSON backends Devel::Cover may
+1.51 and 1.52, perl 5.34, 5.38 and 5.44, and both JSON backends Devel::Cover may
 write with (Cpanel::JSON::XS and JSON::XS):
 
 - **Byte-identical** `cover.json`, stdout (messages and the summary table),
@@ -118,7 +118,7 @@ Requirements:
 - **Rust** (stable) to build.
 - **perl** with **Devel::Cover 1.51** and **JSON::MaybeXS**. nacre reads
   Devel::Cover's JSON database format, and `nacre test` asks for it.
-  Tested with perl 5.34 (macOS) and 5.38 (Ubuntu).
+  Tested with perl 5.34 (macOS), 5.38 and 5.44 (Ubuntu).
 - **macOS or Linux.** The test runner uses Unix process groups.
 
 ```sh

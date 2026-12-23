@@ -20,8 +20,8 @@ cpanm Devel::Cover::Report::SonarGeneric@0.7   # for the SonarQube comparisons
 cargo build --release
 ```
 
-CI tests Devel::Cover 1.51 and 1.52, perl 5.34 and 5.38 (and the latest
-perl 5 as an experiment), and both JSON::MaybeXS backends: Cpanel::JSON::XS,
+CI tests Devel::Cover 1.51 and 1.52, perl 5.34 and 5.38, the latest perl 5
+(5.44 as of December 2026; allowed to fail), and both JSON::MaybeXS backends: Cpanel::JSON::XS,
 which a fresh install picks, and JSON::XS. To try the JSON::XS backend
 locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 
