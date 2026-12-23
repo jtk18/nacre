@@ -304,6 +304,26 @@ pub fn gmtime(t: f64) -> String {
     )
 }
 
+/// The local date and time as `YYYY-MM-DD hh:mm:ss`.
+pub fn local_date() -> String {
+    // SAFETY: localtime_r only writes the struct it is given.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

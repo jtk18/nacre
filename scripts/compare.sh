@@ -10,6 +10,8 @@
 #   * stdout identical: progress messages and summary table, with each
 #     tool's work directory normalised
 #   * the same for -report text (the per-line listing)
+#   * every page of -report html identical, apart from the comment saying
+#     what wrote it, the report date and the stylesheet (scripts/same-html.pl)
 #   * sonar_generic.xml byte-identical (-report SonarGeneric), when
 #     Devel::Cover::Report::SonarGeneric is installed (its fixed output path
 #     is redirected with perl/lib/Devel/Nacre/SonarOut.pm). Where it dies on
@@ -22,6 +24,7 @@
 #
 # Environment:
 #   COVER_ARGS  extra options for both tools, e.g. "-select_re ^lib -silent"
+#   HTML_ARGS   options for -report html only, e.g. "-unified -data"
 #   EXTRA_DBS   pristine databases to merge in (`cover db extra...`)
 #   NAME        label for the result line
 # Prints one line: name, runs, files, cover time, nacre time, speedup, result.
@@ -45,6 +48,7 @@ COVER=$(command -v cover)
 set -f  # split on spaces, but leave globs for cover to expand
 EXTRA=(${EXTRA_DBS:-})
 ARGS=(${COVER_ARGS:-})
+HTML=(${HTML_ARGS:-})
 set +f
 
 mkdir -p "$WORK"
@@ -94,8 +98,17 @@ run() { # tool command...
   "$@" -report text "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
     >"$WORK/$t.text" 2>"$WORK/$t.text.stderr" || true
 }
+html() { # tool command...
+  local t=$1; shift
+  extras "$t" text_
+  "$@" -report html ${HTML[@]+"${HTML[@]}"} -outputdir "$WORK/$t/html" \
+    "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
+    >"$WORK/$t.html.stdout" 2>"$WORK/$t.html.stderr" || true
+}
 run dc cover
 run nacre "$NACRE" cover
+html dc cover
+html nacre "$NACRE" cover
 if [[ $SONAR == 1 ]]; then
   extras dc sonar_
   PERL5LIB=$SONAR_LIB NACRE_SONAR_OUT="$WORK/dc.sonar.xml" perl -MDevel::Nacre::SonarOut "$COVER" -silent \
@@ -165,6 +178,8 @@ else
 fi
 same normalize-stdout.pl "$WORK/dc.stdout.n" "$WORK/nacre.stdout.n" || result="$result STDOUT-DIFF"
 same normalize-stdout.pl "$WORK/dc.text.n" "$WORK/nacre.text.n" || result="$result TEXT-DIFF"
+"$ROOT/scripts/same-html.pl" "$WORK/dc/html" "$WORK/nacre/html" "$WORK/dc" "$WORK/nacre" \
+  >"$WORK/html.diff" || result="$result HTML-DIFF"
 if [[ $SONAR == 1 ]]; then
   if [[ -e $WORK/dc.sonar.xml || -e $WORK/nacre.sonar.xml ]]; then
     cmp -s "$WORK/dc.sonar.xml" "$WORK/nacre.sonar.xml" || result="$result SONAR-DIFF"

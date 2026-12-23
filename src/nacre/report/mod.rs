@@ -1,8 +1,11 @@
 //! Reports compatible with Devel::Cover's.
 
+pub mod classic;
+mod entities;
 pub mod files;
 pub mod sonar;
 pub mod text;
+pub mod truth_table;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -136,11 +139,7 @@ pub fn text_summary(cover: &Cover, t: &TableOptions) -> String {
             .and_then(|f| f.get(crit))
             .and_then(|c| c.percentage)
         {
-            Some(p) => {
-                let mut x = format!("{:5.2}", p.as_f64());
-                x.pop(); // Devel::Cover chops the last digit rather than rounding
-                x
-            }
+            Some(p) => chopped(p.as_f64()),
             None => "n/a".to_string(),
         }
     };
@@ -193,6 +192,14 @@ pub fn text_summary(cover: &Cover, t: &TableOptions) -> String {
     row(&mut out, &"-".repeat(fw), &sep);
     out.push_str("\n\n");
     out
+}
+
+/// A percentage as `cover` shows it: two decimals, then the last chopped off
+/// rather than rounded.
+pub(crate) fn chopped(p: f64) -> String {
+    let mut x = format!("{p:5.2}");
+    x.pop();
+    x
 }
 
 /// The bytes Perl writes when printing `s` to a handle with no encoding

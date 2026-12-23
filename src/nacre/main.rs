@@ -51,8 +51,14 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         "ignore_re",
         "report",
         "outputdir",
+        "outputfile",
+        "summarytitle",
+        "report_c0",
+        "report_c1",
+        "report_c2",
     ];
     let mut out = argv[..2].to_vec();
+    let mut reports = false;
     let mut rest = argv[2..].iter();
     while let Some(a) = rest.next() {
         let Some(opt) = a
@@ -67,6 +73,17 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
             None if with_value.contains(&opt) => (opt, rest.next().cloned()),
             None => (opt, None),
         };
+        reports = reports || matches!(name, "report" | "json" | "help" | "h" | "version");
+        // `cover -report html` is the classic report; -pod and -nopod choose
+        // whether its pages show pod.
+        let value = match value.as_deref().map(str::to_lowercase).as_deref() {
+            Some("html" | "html_minimal") if name == "report" => Some("html-classic".into()),
+            _ => value,
+        };
+        if name == "nopod" {
+            out.push("--no-html-pod".into());
+            continue;
+        }
         let flag = match name
             .strip_prefix("no")
             .map(|n| n.trim_start_matches(['-', '_']))
@@ -82,6 +99,9 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
             Some(v) => format!("{flag}={v}"),
             None => flag,
         });
+    }
+    if !reports {
+        out.push("--report=html-classic".into());
     }
     out
 }
@@ -184,6 +204,44 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                     },
                 );
                 out.write_all(&text)?;
+            }
+            "html-classic" => {
+                let h = &args.html;
+                let summary = nacre::cover::summary::calculate(
+                    &cover,
+                    &nacre::cover::summary::SummaryOptions {
+                        criteria: show.clone(),
+                        // printing the table is what narrows cover's totals
+                        // to the files selected
+                        files: (!args.no_summary && !files.is_empty()).then(|| files.clone()),
+                        ignore_covered_err: args.ignore_covered_err,
+                        pod: args.pod,
+                    },
+                );
+                let path = report::classic::write(
+                    &cover,
+                    &summary,
+                    &report::classic::Options {
+                        db: &abs_db,
+                        outputdir: Path::new(&outputdir),
+                        files: &files,
+                        show: &show,
+                        ignore_covered_err: args.ignore_covered_err,
+                        base: &args.db.base,
+                        date: &nacre::perlfmt::local_date(),
+                        layout: &report::classic::Layout {
+                            outputfile: h.outputfile.clone(),
+                            title: h.summarytitle.clone(),
+                            pod: !h.no_html_pod,
+                            data: h.data,
+                            unified: h.unified,
+                            thresholds: [h.report_c0, h.report_c1, h.report_c2],
+                        },
+                    },
+                )?;
+                if !args.silent {
+                    writeln!(out, "HTML output written to {}\ndone.", path.display())?;
+                }
             }
             "sonargeneric" => {
                 // Devel::Cover::Report::SonarGeneric always writes

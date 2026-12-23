@@ -18,7 +18,7 @@ pub struct Opts {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Run tests in parallel under Devel::Cover, then report.
-    Test(TestArgs),
+    Test(Box<TestArgs>),
     /// Report on an existing Devel::Cover database (like `cover`). Any
     /// further databases are merged in, as `cover db1 db2` does.
     Report(ReportCmd),
@@ -76,10 +76,12 @@ pub struct ReportArgs {
     /// sonargeneric: SonarQube generic coverage XML, as
     /// Devel::Cover::Report::SonarGeneric writes it (cover_db/sonar_generic.xml
     /// under the current directory, or in --outputdir if given);
+    /// html-classic: the pages `cover -report html` writes, starting at
+    /// coverage.html in the output directory;
     /// sonarsummary: SonarQube's coverage measures per file next to
     /// Devel::Cover's total, on stdout.
     #[arg(long, value_name = "FORMAT", ignore_case = true,
-          value_parser = ["json", "text", "sonargeneric", "sonarsummary"])]
+          value_parser = ["json", "text", "html-classic", "sonargeneric", "sonarsummary"])]
     pub report: Vec<String>,
     /// Same as --report json.
     #[arg(long)]
@@ -118,12 +120,44 @@ pub struct ReportArgs {
     /// installed where `cover` runs).
     #[arg(long)]
     pub pod: bool,
+    #[command(flatten)]
+    pub html: HtmlArgs,
     /// Width of the summary table (`cover` uses 80 when not on a terminal).
     #[arg(long, default_value_t = 80)]
     pub width: usize,
     /// Print Devel::Cover-style warnings and timings.
     #[arg(short, long)]
     pub verbose: bool,
+}
+
+/// Options of the html-classic report, as `cover -report html` has them.
+#[derive(Args, Debug, Clone)]
+pub struct HtmlArgs {
+    /// html-classic: name of the main page.
+    #[arg(long, default_value = "coverage.html", value_name = "FILE")]
+    pub outputfile: String,
+    /// html-classic: heading of the main page.
+    #[arg(long, default_value = "Coverage Summary", value_name = "TEXT")]
+    pub summarytitle: String,
+    /// html-classic: leave out pod and blank lines.
+    #[arg(long)]
+    pub no_html_pod: bool,
+    /// html-classic: show what follows __END__ or __DATA__ too.
+    #[arg(long)]
+    pub data: bool,
+    /// html-classic: show branch and condition detail in the file's page,
+    /// and don't write separate pages for it.
+    #[arg(long)]
+    pub unified: bool,
+    /// html-classic: percentage below which a figure is red.
+    #[arg(long, default_value_t = 75.0, value_name = "PERCENT")]
+    pub report_c0: f64,
+    /// html-classic: percentage below which a figure is orange.
+    #[arg(long, default_value_t = 90.0, value_name = "PERCENT")]
+    pub report_c1: f64,
+    /// html-classic: percentage below which a figure is yellow.
+    #[arg(long, default_value_t = 100.0, value_name = "PERCENT")]
+    pub report_c2: f64,
 }
 
 /// How to run a test suite: shared by `nacre test` and `nacre compare`.

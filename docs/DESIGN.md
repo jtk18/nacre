@@ -182,6 +182,9 @@ option syntax) on copies of the same database. It requires:
 * byte-identical `cover.json` (or identical up to tied run order),
 * identical stdout: progress messages and the summary table,
 * an identical `-report text` listing,
+* the same `-report html` pages, compared by `scripts/same-html.pl`, which
+  ignores only the generator comment, the date, the work directory's name
+  and the stylesheet,
 * nacre on the database `cover` merged → same `cover.json`,
 * `cover` on the database **nacre** merged → same `cover.json`.
 
@@ -242,8 +245,9 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 
 ### Not yet
 - [ ] `-write` (write the merged database elsewhere)
-- [ ] HTML reports (`cover`'s default), vim, `-annotation`, `-launch`,
-      `-test`, `-delete`, gcov
+- [x] `-report html` (Html_minimal, `cover`'s default), as `html-classic`
+- [ ] A new HTML report
+- [ ] vim, compilation, `-annotation`, `-launch`, `-test`, `-delete`, gcov
 - [ ] Streaming parse of very large `cover.14` files
 - [x] Read Sereal and Storable databases
 

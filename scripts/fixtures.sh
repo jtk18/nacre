@@ -101,6 +101,7 @@ run_scenario() {
       cmp_with "$s:coverage" "-coverage stmt,sub,pod -coverage cond" || rc=1
       cmp_with "$s:default-x" "-coverage default,-time -nosummary" || rc=1
       cmp_with "$s:none" "-select no-such-file* -coverage branch" || rc=1
+      HTML_ARGS="-unified -data -report_c0 60 -report_c2 95" cmp_with "$s:html" "-nosummary" || rc=1
       cmp_with "$s:silent" "-silent -coverage -statement,-time" || rc=1
       return $rc ;;
     multi) cmp_with "$s" "" "$d/pristine_b" ;;

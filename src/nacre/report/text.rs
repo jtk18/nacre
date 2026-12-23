@@ -33,7 +33,7 @@ struct Cell {
     error: bool,
 }
 
-fn truthy(u: Option<&str>) -> bool {
+pub(super) fn truthy(u: Option<&str>) -> bool {
     u.is_some_and(perl_truthy)
 }
 
@@ -53,31 +53,31 @@ fn padded(o: &Outcomes, criterion: &str) -> Vec<u64> {
     c
 }
 
-struct Outcome<'a> {
+pub(super) struct Outcome<'a> {
     o: &'a Outcomes,
-    counts: Vec<u64>,
+    pub(super) counts: Vec<u64>,
 }
 
 impl<'a> Outcome<'a> {
-    fn new(o: &'a Outcomes, criterion: &str) -> Self {
+    pub(super) fn new(o: &'a Outcomes, criterion: &str) -> Self {
         Outcome {
             o,
             counts: padded(o, criterion),
         }
     }
-    fn unc(&self, i: usize) -> Option<&str> {
+    pub(super) fn unc(&self, i: usize) -> Option<&str> {
         self.o.uncoverable.get(i).and_then(|u| u.as_deref())
     }
     fn uncoverable(&self) -> bool {
         self.o.uncoverable.iter().any(|u| truthy(u.as_deref()))
     }
-    fn errors(&self, ice: bool) -> usize {
+    pub(super) fn errors(&self, ice: bool) -> usize {
         (0..self.counts.len())
             .filter(|&i| err_chk(self.counts[i] != 0, self.unc(i), ice))
             .count()
     }
     /// `sprintf "%3d", covered / total * 100`
-    fn percentage(&self) -> String {
+    pub(super) fn percentage(&self) -> String {
         let t = self.counts.len();
         let covered = self.counts.iter().filter(|&&c| c != 0).count();
         let p = if t > 0 {

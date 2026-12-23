@@ -94,13 +94,16 @@ write with (Cpanel::JSON::XS and JSON::XS):
 
 - **Byte-identical** `cover.json`, stdout (messages and the summary table),
   `-report text` listing and SonarGeneric XML.
+- **The same HTML pages** as `-report html`, byte for byte except for the
+  comment naming the generator, the date and the stylesheet (nacre has its
+  own, because Devel::Cover's is under Perl's licence).
 - **Both directions of merging:** nacre reports a database `cover` merged
   identically, and `cover` reports a database nacre merged identically.
 - **16 CPAN distributions:** Class-Tiny, Exporter-Tiny, Getopt-Long,
   HTTP-Tiny, JSON-PP, Mojolicious, Moo, Path-Tiny,
   Perl-Critic-Policy-PreferredModules, PPI, Role-Tiny, Sub-Quote,
   Template-Toolkit (with its XS stash), Text-CSV, Try-Tiny and Type-Tiny.
-- **18 scenarios on a deliberately convoluted fixture distribution:**
+- **19 scenarios on a deliberately convoluted fixture distribution:**
   - **Code:** string evals with `#line`, generated subs, AUTOLOAD/DESTROY/goto,
     fork and `_exit`, signatures, source filters, overload, tie, formats,
     `__DATA__`, the same file at three paths, and spaces and non-ASCII
@@ -144,6 +147,7 @@ nacre test -l --batch 50 --timeout 600 --isolation isolation.txt t/
 # Report on a database Devel::Cover already wrote (run from the dist dir)
 nacre report                     # summary table, same as `cover`
 nacre report --json              # also cover_db/cover.json, as `cover -report json`
+nacre report --report html-classic   # the pages `cover -report html` writes
 nacre report --report text --select-re '^lib/' --coverage stmt,bran
 nacre report cover_db other_db   # merge another database in, as `cover cover_db other_db`
 nacre merge                      # fold runs/ into cover.14, as `cover` does
@@ -173,12 +177,16 @@ file or test names, so they are safe to share even for private code.
 
 ## Compatibility
 
-- **`cover` options:** `-report json|text|SonarGeneric`, `-select`,
-  `-ignore`, `-select_re`, `-ignore_re`, `-coverage`, `-prefer_lib`,
-  `-ignore_covered_err`, `-silent`, `-nosummary`, `-outputdir`, and extra
-  databases.
+- **`cover` options:** `-report html|html_minimal|json|text|SonarGeneric`,
+  `-select`, `-ignore`, `-select_re`, `-ignore_re`, `-coverage`,
+  `-prefer_lib`, `-ignore_covered_err`, `-silent`, `-nosummary`,
+  `-outputdir`, the HTML report's own options (`-outputfile`,
+  `-summarytitle`, `-nopod`, `-data`, `-unified`, `-report_c0` to
+  `-report_c2`), and extra databases. As with `cover`, `nacre cover`
+  without `-report` writes HTML.
 - **Databases:** JSON, Sereal and Storable. `nacre merge` takes JSON only.
-- **Not yet:** HTML reports (`cover`'s default) and `-write`.
+- **Not yet:** `-write`, `-delete`, `-test`, and the `html_basic`,
+  `html_subtle`, `vim` and `compilation` reports.
 - **Devel::Cover:** checked against 1.51 and 1.52. With another version,
   run `nacre compare` (or `make compare`) and see whether the outputs match.
 - **SonarQube:** the XML matches Devel::Cover::Report::SonarGeneric 0.7,
@@ -204,7 +212,7 @@ file or test names, so they are safe to share even for private code.
 nacre is young (0.x) and its command-line options may still change.
 
 Next:
-- HTML reports and `-write`.
+- An HTML report that is easier to use than `cover`'s, and `-write`.
 - Faster collection: a replay cache for Devel::Cover's end-of-process walk
   (see [docs/DESIGN.md](docs/DESIGN.md), phase 3).
 - Scheduling the slowest test files first.

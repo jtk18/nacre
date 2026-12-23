@@ -31,7 +31,8 @@ jobs:
 
   # nacre must produce exactly what `cover` produces: run the convoluted
   # fixture distribution through every scenario in scripts/fixtures.sh and
-  # compare cover.json, stdout, the text report and SonarGeneric XML.
+  # compare cover.json, stdout, the text report, the HTML pages and
+  # SonarGeneric XML.
   parity:
     name: Same as cover (perl ${{ matrix.perl }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
