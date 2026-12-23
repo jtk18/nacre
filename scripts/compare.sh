@@ -17,6 +17,8 @@
 #     is redirected with perl/lib/Devel/Nacre/SonarOut.pm). Where it dies on
 #     a file with no statement data, nacre leaves the file out instead, and
 #     the comparison is with SonarGeneric run with those files -ignore_re'd.
+#   * `-write DIR` to write the same database (JSON only), and `cover` to
+#     report the same on what `-write` leaves in place of the first database
 #   * nacre on the database `cover` just merged (cover.14 instead of runs/)
 #     to give the same cover.json again, and `cover` on one nacre merged
 # Where Devel::Cover's own output order is random (runs with equal start
@@ -60,11 +62,15 @@ for t in dc nacre; do
   rm -rf "${WORK:?}/$t"; mkdir -p "$WORK/$t"
   cp -R "$PRISTINE" "$WORK/$t/db"
   cp -R "$PRISTINE" "$WORK/$t/text_db"
+  cp -R "$PRISTINE" "$WORK/$t/write_db"
+  cp -R "$PRISTINE" "$WORK/$t/inplace_db"
   [[ $SONAR == 1 ]] && cp -R "$PRISTINE" "$WORK/$t/sonar_db"
   i=0
   while [[ $i -lt ${#EXTRA[@]} ]]; do
     cp -R "${EXTRA[$i]}" "$WORK/$t/extra$i"
     cp -R "${EXTRA[$i]}" "$WORK/$t/text_extra$i"
+    cp -R "${EXTRA[$i]}" "$WORK/$t/write_extra$i"
+    cp -R "${EXTRA[$i]}" "$WORK/$t/inplace_extra$i"
     [[ $SONAR == 1 ]] && cp -R "${EXTRA[$i]}" "$WORK/$t/sonar_extra$i"
     i=$((i + 1))
   done
@@ -105,8 +111,25 @@ html() { # tool command...
     "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
     >"$WORK/$t.html.stdout" 2>"$WORK/$t.html.stderr" || true
 }
+write() { # tool command...
+  local t=$1; shift
+  extras "$t" write_
+  "$@" -write "$WORK/$t/written" "$WORK/$t/write_db" ${X[@]+"${X[@]}"} \
+    >"$WORK/$t.write.stdout" 2>"$WORK/$t.write.stderr" || true
+  extras "$t" inplace_
+  "$@" "$WORK/$t/inplace_db" ${X[@]+"${X[@]}"} -silent -write \
+    >"$WORK/$t.inplace.stdout" 2>"$WORK/$t.inplace.stderr" || true
+  cover -silent -nosummary -report json -outputdir "$WORK/$t/inplace_out" \
+    "$WORK/$t/inplace_db" >/dev/null 2>&1 || true
+}
 run dc cover
 run nacre "$NACRE" cover
+WRITES=0
+[[ $DEVEL_COVER_DB_FORMAT == JSON ]] && WRITES=1
+if [[ $WRITES == 1 ]]; then
+  write dc cover
+  write nacre "$NACRE" cover
+fi
 html dc cover
 html nacre "$NACRE" cover
 if [[ $SONAR == 1 ]]; then
@@ -180,6 +203,20 @@ same normalize-stdout.pl "$WORK/dc.stdout.n" "$WORK/nacre.stdout.n" || result="$
 same normalize-stdout.pl "$WORK/dc.text.n" "$WORK/nacre.text.n" || result="$result TEXT-DIFF"
 "$ROOT/scripts/same-html.pl" "$WORK/dc/html" "$WORK/nacre/html" "$WORK/dc" "$WORK/nacre" \
   >"$WORK/html.diff" || result="$result HTML-DIFF"
+if [[ $WRITES == 1 ]]; then
+  "$ROOT/scripts/same-written-db.pl" "$WORK/dc/written" "$WORK/nacre/written" "$WORK/nacre/write_db" \
+    >"$WORK/write.diff" || result="$result WRITE-DIFF"
+  for t in dc nacre; do sed -e "s|$WORK/$t/|<W>/|g" "$WORK/$t.write.stdout" >"$WORK/$t.write.stdout.n"; done
+  same normalize-stdout.pl "$WORK/dc.write.stdout.n" "$WORK/nacre.write.stdout.n" || result="$result WRITE-STDOUT-DIFF"
+  if missing "$WORK/dc/inplace_out/cover.json" || missing "$WORK/nacre/inplace_out/cover.json"; then
+    result="$result INPLACE-MISSING"
+  else
+    same normalize-json.pl "$WORK/dc/inplace_out/cover.json" "$WORK/nacre/inplace_out/cover.json" ||
+      result="$result INPLACE-DIFF"
+  fi
+  if [[ -n $(ls "$WORK/nacre/inplace_db/runs" 2>/dev/null) ]]; then result="$result INPLACE-RUNS-LEFT"; fi
+  diff -r "$PRISTINE" "$WORK/nacre/write_db" >/dev/null || result="$result WRITE-CHANGED-INPUT"
+fi
 if [[ $SONAR == 1 ]]; then
   if [[ -e $WORK/dc.sonar.xml || -e $WORK/nacre.sonar.xml ]]; then
     cmp -s "$WORK/dc.sonar.xml" "$WORK/nacre.sonar.xml" || result="$result SONAR-DIFF"

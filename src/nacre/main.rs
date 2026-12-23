@@ -11,9 +11,10 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 use nacre::cover::db::{self, LoadOptions};
+use nacre::cover::merge;
 use nacre::report;
 use nacre::test_runner::{self, TestOptions};
-use opts::{Command, MergeArgs, Opts, ReportArgs, RunArgs, TestArgs};
+use opts::{Command, DeleteArgs, MergeArgs, Opts, ReportArgs, RunArgs, TestArgs};
 
 fn main() -> ExitCode {
     let opts = Opts::parse_from(cover_compat(std::env::args().collect()));
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
         Command::Report(cmd) => do_report(&cmd.args, &cmd.dbs).map(|_| ExitCode::SUCCESS),
         Command::Test(args) => do_test(&args),
         Command::Merge(args) => do_merge(&args).map(|_| ExitCode::SUCCESS),
+        Command::Delete(args) => do_delete(&args).map(|_| ExitCode::SUCCESS),
         Command::Compare(args) => compare::run(&args),
     };
     match result {
@@ -59,18 +61,27 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
     ];
     let mut out = argv[..2].to_vec();
     let mut reports = false;
-    let mut rest = argv[2..].iter();
+    let mut summary = true;
+    let mut delete = false;
+    let mut silent = false;
+    let mut rest = argv[2..].iter().peekable();
     while let Some(a) = rest.next() {
+        // cover's options may start with one dash or two
         let Some(opt) = a
-            .strip_prefix('-')
-            .filter(|o| o.len() > 1 && !o.starts_with('-'))
+            .strip_prefix("--")
+            .or_else(|| a.strip_prefix('-'))
+            .filter(|o| o.len() > 1)
         else {
             out.push(a.clone());
             continue;
         };
         let (name, value) = match opt.split_once('=') {
             Some((n, v)) => (n, Some(v.to_string())),
-            None if with_value.contains(&opt) => (opt, rest.next().cloned()),
+            None if with_value.contains(&opt.replace('-', "_").as_str()) => {
+                (opt, rest.next().cloned())
+            }
+            // `:s`: the next argument, unless it's an option
+            None if opt == "write" => (opt, rest.next_if(|a| !a.starts_with('-')).cloned()),
             None => (opt, None),
         };
         reports = reports || matches!(name, "report" | "json" | "help" | "h" | "version");
@@ -80,6 +91,19 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
             Some("html" | "html_minimal") if name == "report" => Some("html-classic".into()),
             _ => value,
         };
+        match name {
+            "delete" => delete = true,
+            "nodelete" | "no-delete" => delete = false,
+            "silent" => silent = true,
+            "nosilent" | "no-silent" => silent = false,
+            "write" => (reports, summary) = (true, false),
+            "summary" => summary = true,
+            "nosummary" | "no-summary" => summary = false,
+            _ => {}
+        }
+        if matches!(name, "delete" | "nodelete" | "no-delete") {
+            continue;
+        }
         if name == "nopod" {
             out.push("--no-html-pod".into());
             continue;
@@ -91,14 +115,25 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
             Some(n) if negatable.contains(&n) => format!("--no-{}", n.replace('_', "-")),
             _ => format!("--{}", name.replace('_', "-")),
         };
-        // `cover` summarises by default; nacre's flag is only --no-summary.
-        if flag == "--summary" {
+        // nacre has only the --no- form of this, and `-write` implies it
+        if flag == "--summary" || flag == "--no-summary" {
             continue;
         }
         out.push(match value {
             Some(v) => format!("{flag}={v}"),
             None => flag,
         });
+    }
+    if delete {
+        // whatever else was asked for, `cover` deletes and stops
+        let mut del = vec![out[0].clone(), "delete".into()];
+        del.extend(silent.then(|| "--silent".into()));
+        del.push("--".into());
+        del.extend(out.into_iter().skip(2).filter(|a| !a.starts_with("--")));
+        return del;
+    }
+    if !summary {
+        out.push("--no-summary".into());
     }
     if !reports {
         out.push("--report=html-classic".into());
@@ -147,6 +182,16 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
         for w in &diag.warnings {
             eprintln!("{w}");
         }
+    }
+    if let Some(into) = &args.write {
+        let into = into.as_deref().unwrap_or(Path::new(&abs_db));
+        if !args.silent {
+            writeln!(out, "Writing database to {}", into.display())?;
+        }
+        if !merge::is_valid(into) {
+            eprintln!("Devel::Cover: {} is an invalid database", into.display());
+        }
+        merge::write_db(&main_db, &lo.extra, into, &args.db.base)?;
     }
     if args.no_summary && reports.is_empty() {
         return Ok(());
@@ -364,6 +409,30 @@ fn do_merge(args: &MergeArgs) -> Result<()> {
         args.db.path().join(nacre::cover::run::DB_FILE).display(),
         t0.elapsed().as_secs_f64()
     );
+    Ok(())
+}
+
+fn do_delete(args: &DeleteArgs) -> Result<()> {
+    // `cover` makes the first name absolute, and prints it so
+    let first = args.dbs.first().map_or(Path::new("cover_db"), |d| d);
+    let first = PathBuf::from(report::rel2abs(first)?);
+    for db in std::iter::once(&first).chain(args.dbs.iter().skip(1)) {
+        if !merge::is_valid(db) {
+            if !args.silent {
+                println!(
+                    "Devel::Cover: {} is an invalid database - ignoring",
+                    db.display()
+                );
+            }
+            continue;
+        }
+        if db.exists() {
+            if !args.silent {
+                println!("Deleting database {}", db.display());
+            }
+            merge::delete_db(db)?;
+        }
+    }
     Ok(())
 }
 

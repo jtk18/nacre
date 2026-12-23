@@ -1,16 +1,17 @@
-//! `nacre merge`: fold `cover_db/runs/*` into `cover_db/cover.14`, as
-//! `Devel::Cover::DB::merge_runs` does, so `cover` (or nacre) can read the
-//! merged database later.
+//! Changing databases. `nacre merge` folds `cover_db/runs/*` into
+//! `cover_db/cover.14`, as `Devel::Cover::DB::merge_runs` does, so `cover`
+//! (or nacre) can read the merged database later. `cover -write` and
+//! `cover -delete` are here too.
 //!
 //! Runs are kept as generic JSON so fields nacre doesn't otherwise need
 //! (`vec`, anything a future Devel::Cover adds) survive unchanged. The
 //! structure files are left alone: Devel::Cover re-validates them against
 //! the sources on every read anyway.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -18,7 +19,9 @@ use serde_json::{Map, Value};
 
 use super::db::run_files;
 use super::format::{detect, Format};
+use super::model::Names;
 use super::run::{perl_truthy, DB_FILE};
+use super::structure::{file_digest, Structure};
 
 #[derive(Debug, Default)]
 pub struct MergeStats {
@@ -61,104 +64,231 @@ fn remove_file(run: &mut Value, file: &str) {
     }
 }
 
-/// Merge every run directory into `db/cover.14` and delete the merged
-/// directories. With `dry_run`, only report what would happen.
-pub fn merge_runs(db: &Path, dry_run: bool) -> Result<MergeStats> {
-    let mut stats = MergeStats::default();
-    let main = db.join(DB_FILE);
-    let mut runs: Map<String, Value> = if main.exists() {
-        read_runs(&main)?
-    } else {
-        Map::new()
-    };
+/// Runs being merged, as `Devel::Cover::DB::merge` does it.
+#[derive(Default)]
+struct Merged {
+    runs: Map<String, Value>,
+    /// file -> ids of runs holding a truthy digest for it
+    holders: HashMap<String, Vec<String>>,
+}
 
-    // file -> ids of merged runs holding a truthy digest for it
-    let mut holders: HashMap<String, Vec<String>> = HashMap::new();
-    for (id, run) in &runs {
-        if let Some(Value::Object(d)) = run.get("digests") {
+impl Merged {
+    /// Merge in the runs of a later database. A file with a newer digest
+    /// drops what earlier runs recorded for it.
+    fn add(&mut self, from: Map<String, Value>, stats: &mut MergeStats) {
+        for run in from.values() {
+            let Some(Value::Object(d)) = run.get("digests") else {
+                continue;
+            };
             for f in d.keys() {
-                if truthy_digest(run, f).is_some() {
-                    holders.entry(f.clone()).or_default().push(id.clone());
+                let (Some(digest), Some(ids)) = (truthy_digest(run, f), self.holders.get_mut(f))
+                else {
+                    continue;
+                };
+                ids.retain(|old| {
+                    let Some(r) = self.runs.get_mut(old) else {
+                        return false;
+                    };
+                    match truthy_digest(r, f) {
+                        Some(od) if od != digest => {
+                            remove_file(r, f);
+                            stats.changed_files.push(f.clone());
+                            false
+                        }
+                        Some(_) => true,
+                        None => false,
+                    }
+                });
+            }
+        }
+        for (id, run) in from {
+            if let Some(Value::Object(d)) = run.get("digests") {
+                for f in d.keys() {
+                    if truthy_digest(&run, f).is_some() {
+                        self.holders.entry(f.clone()).or_default().push(id.clone());
+                    }
+                }
+            }
+            match self.runs.get_mut(&id) {
+                Some(existing) if !run.is_null() => merge_value(existing, run, false),
+                _ => {
+                    self.runs.insert(id, run);
                 }
             }
         }
     }
+}
 
+/// A database's `cover.14` with its run directories merged in, and those
+/// directories' files.
+fn read_merged(db: &Path, stats: &mut MergeStats) -> Result<(Merged, Vec<PathBuf>)> {
+    let mut merged = Merged::default();
+    let main = db.join(DB_FILE);
+    if main.exists() {
+        merged.add(read_runs(&main)?, &mut MergeStats::default());
+    }
     let files = run_files(db)?;
     let parsed: Vec<Result<Map<String, Value>>> = files.par_iter().map(|p| read_runs(p)).collect();
     for new in parsed {
         let new = new?;
-        let mut new: Vec<(String, Value)> = new.into_iter().collect();
-        new.sort_by(|a, b| a.0.cmp(&b.0));
-        for (id, run) in new {
-            if run.is_null() {
-                runs.insert(id, run);
-                continue;
-            }
-            // A newer digest for a file drops what older runs recorded.
-            if let Some(Value::Object(d)) = run.get("digests") {
-                for f in d.keys() {
-                    let Some(digest) = truthy_digest(&run, f) else {
-                        continue;
-                    };
-                    if let Some(ids) = holders.get_mut(f) {
-                        ids.retain(|old| {
-                            let Some(r) = runs.get_mut(old) else {
-                                return false;
-                            };
-                            match truthy_digest(r, f) {
-                                Some(od) if od != digest => {
-                                    remove_file(r, f);
-                                    stats.changed_files.push(f.clone());
-                                    false
-                                }
-                                Some(_) => true,
-                                None => false,
-                            }
-                        });
-                    }
-                }
-                for f in d.keys() {
-                    if truthy_digest(&run, f).is_some() {
-                        holders.entry(f.clone()).or_default().push(id.clone());
-                    }
-                }
-            }
-            match runs.get_mut(&id) {
-                Some(existing) => merge_value(existing, run, false),
-                None => {
-                    runs.insert(id, run);
-                }
-            }
-            stats.runs_merged += 1;
-        }
+        stats.runs_merged += new.values().filter(|r| !r.is_null()).count();
+        merged.add(new, stats);
     }
+    Ok((merged, files))
+}
+
+/// Write a file so that it is either there whole or not at all.
+fn write_atomically(path: &Path, value: &Value) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.nacre.{}", std::process::id()));
+    {
+        let mut f = std::io::BufWriter::new(
+            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?,
+        );
+        serde_json::to_writer(&mut f, value)?;
+        f.flush()?;
+    }
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+fn write_runs(db: &Path, runs: Map<String, Value>) -> Result<()> {
+    let mut top = Map::new();
+    top.insert("runs".into(), Value::Object(runs));
+    write_atomically(&db.join(DB_FILE), &Value::Object(top))
+}
+
+/// Delete the directories of runs that `cover.14` now holds.
+fn remove_runs(files: &[PathBuf], stats: &mut MergeStats) -> Result<()> {
+    for dir in files.iter().filter_map(|p| p.parent()) {
+        fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+        stats.run_dirs_removed += 1;
+    }
+    Ok(())
+}
+
+/// Merge every run directory into `db/cover.14` and delete the merged
+/// directories. With `dry_run`, only report what would happen.
+pub fn merge_runs(db: &Path, dry_run: bool) -> Result<MergeStats> {
+    let mut stats = MergeStats::default();
+    let (merged, files) = read_merged(db, &mut stats)?;
     stats.changed_files.sort();
     stats.changed_files.dedup();
     if dry_run || files.is_empty() {
         return Ok(stats);
     }
-
-    // Write atomically, then remove the merged run directories.
-    let tmp = db.join(format!(".{DB_FILE}.nacre.{}", std::process::id()));
-    {
-        let mut f = std::io::BufWriter::new(
-            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?,
-        );
-        let mut top = Map::new();
-        top.insert("runs".into(), Value::Object(runs));
-        serde_json::to_writer(&mut f, &Value::Object(top))?;
-        f.flush()?;
-    }
-    fs::rename(&tmp, &main).with_context(|| format!("replacing {}", main.display()))?;
-    for p in &files {
-        if let Some(dir) = p.parent() {
-            fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
-            stats.run_dirs_removed += 1;
-        }
-    }
+    write_runs(db, merged.runs)?;
+    remove_runs(&files, &mut stats)?;
     let _ = fs::remove_file(db.join(format!("{DB_FILE}.lock")));
     Ok(stats)
+}
+
+/// The structures in `db` whose source file still is what they describe,
+/// by file name, as `Devel::Cover::DB::Structure::read_all` keeps them.
+fn structures(db: &Path, base: &Path) -> Result<BTreeMap<String, Value>> {
+    let dir = db.join("structure");
+    let mut paths = Vec::new();
+    if dir.is_dir() {
+        for e in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+            let e = e?;
+            if !e.file_name().to_string_lossy().contains('.') {
+                paths.push(e.path());
+            }
+        }
+    }
+    let read: Vec<Result<Option<(String, Value)>>> = paths
+        .par_iter()
+        .map(|p| {
+            let v = Structure::read_value(p)?;
+            let text = |k| v.get(k).and_then(Value::as_str);
+            let (Some(file), Some(digest)) = (text("file"), text("digest")) else {
+                return Ok(None);
+            };
+            let now = file_digest(&Names::Text.path(base, file));
+            let file = file.to_string();
+            Ok((now.as_deref() == Some(digest)).then_some((file, v)))
+        })
+        .collect();
+    read.into_iter().filter_map(Result::transpose).collect()
+}
+
+/// `cover -write`: write `db`, with its runs and the databases in `extra`
+/// merged into it, as the database `into`. Unlike `cover`, which merges the
+/// runs of every database it reads where they are, this leaves all but
+/// `into` as they were.
+pub fn write_db(db: &Path, extra: &[PathBuf], into: &Path, base: &Path) -> Result<()> {
+    let mut stats = MergeStats::default();
+    let (mut merged, main_files) = read_merged(db, &mut stats)?;
+    let mut structure = structures(db, base)?;
+    let mut read = vec![(db, main_files)];
+    for x in extra {
+        let (from, files) = read_merged(x, &mut stats)?;
+        merged.add(from.runs, &mut stats);
+        for (file, s) in structures(x, base)? {
+            match structure.get_mut(&file) {
+                Some(have) => merge_value(have, s, true),
+                None => {
+                    structure.insert(file, s);
+                }
+            }
+        }
+        read.push((x, files));
+    }
+
+    let dir = into.join("structure");
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    for s in structure.values() {
+        if let Some(digest) = s.get("digest").and_then(Value::as_str) {
+            write_atomically(&dir.join(digest), s)?;
+        }
+    }
+    write_runs(into, merged.runs)?;
+    // Runs that were read from the database just written are in its cover.14
+    // now, and would count twice if left.
+    let target = fs::canonicalize(into)?;
+    for (from, files) in read {
+        if fs::canonicalize(from)? == target {
+            remove_runs(&files, &mut stats)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a directory looks like a Devel::Cover database, or could become
+/// one: `Devel::Cover::DB::is_valid`. Devel::Cover accepts any file whose
+/// name contains "runs" or "structure"; here it must be that.
+pub fn is_valid(db: &Path) -> bool {
+    if !db.exists() || db.join(DB_FILE).exists() {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(db) else {
+        return false;
+    };
+    entries.flatten().all(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        matches!(
+            &*name,
+            "runs" | "structure" | "debuglog" | "digests" | ".AppleDouble"
+        ) || name.ends_with(".lock")
+    })
+}
+
+/// Delete a database directory. A link to one goes too, as with `cover`.
+pub fn delete_db(db: &Path) -> Result<()> {
+    if db.is_symlink() {
+        for e in fs::read_dir(db)? {
+            let p = e?.path();
+            if p.is_dir() && !p.is_symlink() {
+                fs::remove_dir_all(&p)?;
+            } else {
+                fs::remove_file(&p)?;
+            }
+        }
+        fs::remove_file(db)
+    } else {
+        fs::remove_dir_all(db)
+    }
+    .with_context(|| format!("deleting {}", db.display()))
 }
 
 /// `Devel::Cover::DB::_merge_hash` / `_merge_array`. With `noadd` (as
@@ -260,5 +390,84 @@ mod tests {
             json!([3])
         );
         assert!(!db.join("runs/1.1.1").exists());
+    }
+
+    /// A database with one run of `src`, and a structure for it.
+    fn database(dir: &Path, name: &str, run: &str, src: &Path, count: u64) -> PathBuf {
+        let db = dir.join(name);
+        let digest = file_digest(src).unwrap();
+        let file = src.to_str().unwrap();
+        let put = |p: PathBuf, v: Value| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
+        };
+        put(
+            db.join("runs").join(run).join(DB_FILE),
+            json!({"runs": {run: {"digests": {file: digest}, "collected": ["statement"],
+                                  "count": {file: {"statement": [count]}}}}}),
+        );
+        put(
+            db.join("structure").join(&digest),
+            json!({"file": file, "digest": digest, "statement": [1]}),
+        );
+        db
+    }
+
+    #[test]
+    fn writes_elsewhere_and_leaves_the_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.pl");
+        fs::write(&src, "1;\n").unwrap();
+        let a = database(dir.path(), "a", "1.1.1", &src, 1);
+        let b = database(dir.path(), "b", "2.2.2", &src, 5);
+        // stale: its source has changed since
+        fs::write(
+            a.join("structure/0123"),
+            json!({"file": src, "digest": "0123"}).to_string(),
+        )
+        .unwrap();
+        let out = dir.path().join("new/out");
+        write_db(&a, std::slice::from_ref(&b), &out, dir.path()).unwrap();
+        assert!(a.join("runs/1.1.1").exists() && !a.join(DB_FILE).exists());
+        assert!(b.join("runs/2.2.2").exists() && !b.join(DB_FILE).exists());
+        let runs = read_runs(&out.join(DB_FILE)).unwrap();
+        assert_eq!(runs.keys().collect::<Vec<_>>(), ["1.1.1", "2.2.2"]);
+        let kept: Vec<_> = fs::read_dir(out.join("structure")).unwrap().collect();
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn writing_over_an_input_counts_its_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.pl");
+        fs::write(&src, "1;\n").unwrap();
+        for over in ["a", "b"] {
+            let a = database(dir.path(), "a", "1.1.1", &src, 1);
+            let b = database(dir.path(), "b", "2.2.2", &src, 5);
+            write_db(&a, &[b], &dir.path().join(over), dir.path()).unwrap();
+            let db = dir.path().join(over);
+            assert_eq!(read_runs(&db.join(DB_FILE)).unwrap().len(), 2);
+            assert!(run_files(&db).unwrap().is_empty(), "{over}");
+            fs::remove_dir_all(dir.path().join("a")).unwrap();
+            fs::remove_dir_all(dir.path().join("b")).unwrap();
+        }
+    }
+
+    #[test]
+    fn deletes_only_databases() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("d");
+        fs::create_dir_all(d.join("runs/1")).unwrap();
+        fs::create_dir_all(d.join("structure")).unwrap();
+        fs::write(d.join("cover.14.lock"), "").unwrap();
+        assert!(is_valid(&d));
+        fs::write(d.join("notes about runs.txt"), "").unwrap();
+        assert!(!is_valid(&d));
+        fs::write(d.join(DB_FILE), "{}").unwrap();
+        assert!(is_valid(&d));
+        assert!(!is_valid(&d.join(DB_FILE)), "a file");
+        delete_db(&d).unwrap();
+        assert!(!d.exists());
+        assert!(is_valid(&d), "nothing there");
     }
 }

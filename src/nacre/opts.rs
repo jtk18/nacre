@@ -24,6 +24,9 @@ pub enum Command {
     Report(ReportCmd),
     /// Merge runs/ into cover.14, as `cover` does before reporting.
     Merge(MergeArgs),
+    /// Delete databases, as `cover -delete` does. A directory that holds
+    /// anything but a Devel::Cover database is left alone.
+    Delete(DeleteArgs),
     /// Measure and check a suite end to end: run it under Devel::Cover with
     /// and without nacre's accelerator, check the accelerator in every
     /// process, and compare `cover` with nacre on the result. Writes
@@ -38,6 +41,15 @@ pub struct MergeArgs {
     /// Show what would change without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct DeleteArgs {
+    /// Databases to delete [default: cover_db]
+    pub dbs: Vec<PathBuf>,
+    /// Don't say what is deleted.
+    #[arg(long)]
+    pub silent: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -112,6 +124,11 @@ pub struct ReportArgs {
     /// Where to write reports. Defaults to the database directory.
     #[arg(long)]
     pub outputdir: Option<PathBuf>,
+    /// Also write everything read, merged, as a database in DIR, and leave
+    /// the databases read as they were. Without DIR, merge it all into the
+    /// first database. JSON databases only.
+    #[arg(long, value_name = "DIR", num_args = 0..=1, require_equals = true)]
+    pub write: Option<Option<PathBuf>>,
     /// Don't print the summary table.
     #[arg(long)]
     pub no_summary: bool,

@@ -97,6 +97,7 @@ write with (Cpanel::JSON::XS and JSON::XS):
 - **The same HTML pages** as `-report html`, byte for byte except for the
   comment naming the generator, the date and the stylesheet (nacre has its
   own, because Devel::Cover's is under Perl's licence).
+- **The same databases** from `-write`, compared as decoded data.
 - **Both directions of merging:** nacre reports a database `cover` merged
   identically, and `cover` reports a database nacre merged identically.
 - **16 CPAN distributions:** Class-Tiny, Exporter-Tiny, Getopt-Long,
@@ -152,6 +153,8 @@ nacre report --report html-classic   # the pages `cover -report html` writes
 nacre report --report text --select-re '^lib/' --coverage stmt,bran
 nacre report cover_db other_db   # merge another database in, as `cover cover_db other_db`
 nacre merge                      # fold runs/ into cover.14, as `cover` does
+nacre report --write=all_db cover_db other_db   # write them merged, as a database of its own
+nacre delete                     # delete cover_db, as `cover -delete`
 
 # Or use cover's own option spelling
 nacre cover -report text -select_re ^lib/ -coverage stmt,bran cover_db
@@ -199,10 +202,11 @@ For `cover`'s own pages, use `--report html-classic`.
   `-prefer_lib`, `-ignore_covered_err`, `-silent`, `-nosummary`,
   `-outputdir`, the HTML report's own options (`-outputfile`,
   `-summarytitle`, `-nopod`, `-data`, `-unified`, `-report_c0` to
-  `-report_c2`), and extra databases. As with `cover`, `nacre cover`
+  `-report_c2`), `-write`, `-delete`, and extra databases. As with `cover`, `nacre cover`
   without `-report` writes HTML.
-- **Databases:** JSON, Sereal and Storable. `nacre merge` takes JSON only.
-- **Not yet:** `-write`, `-delete`, `-test`, and the `html_basic`,
+- **Databases:** JSON, Sereal and Storable. `nacre merge` and
+  `-write` take JSON only.
+- **Not yet:** `-test`, `-gcov`, `-annotation`, `-launch`, and the `html_basic`,
   `html_subtle`, `vim` and `compilation` reports.
 - **Devel::Cover:** checked against 1.51 and 1.52. With another version,
   run `nacre compare` (or `make compare`) and see whether the outputs match.
@@ -229,7 +233,7 @@ For `cover`'s own pages, use `--report html-classic`.
 nacre is young (0.x) and its command-line options may still change.
 
 Next:
-- `-write` and the rest of `cover`'s options.
+- The rest of `cover`'s options.
 - Faster collection: a replay cache for Devel::Cover's end-of-process walk
   (see [docs/DESIGN.md](docs/DESIGN.md), phase 3).
 - Scheduling the slowest test files first.

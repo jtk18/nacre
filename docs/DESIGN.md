@@ -181,6 +181,11 @@ These are reproduced unless noted, so output stays identical.
 13. **The text report's headings for `and` with a constant right side are
    swapped.** For `$x && 1` it heads the columns `l` and `!l`, but the first
    counts the times `$x` was false. nacre's text report prints the same.
+14. **`cover -write DIR` loses the structures** when it reads only one
+   database. It looks for them in `DIR`, which it has just made, so the copy
+   holds counts that can't be placed and reports as `n/a`. With a second
+   database they are read in time, and kept. nacre always keeps them. It also
+   leaves the databases it reads unmerged, unless one of them is `DIR`.
 
 ## How it's verified
 
@@ -194,6 +199,9 @@ option syntax) on copies of the same database. It requires:
 * the same `-report html` pages, compared by `scripts/same-html.pl`, which
   ignores only the generator comment, the date, the work directory's name
   and the stylesheet,
+* the same database from `-write DIR` (compared as data by
+  `scripts/same-written-db.pl`), and the same `cover.json` from a database `-write`
+  updated in place,
 * nacre on the database `cover` merged → same `cover.json`,
 * `cover` on the database **nacre** merged → same `cover.json`.
 
@@ -253,10 +261,10 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 - [x] Per-line text report (`-report text`)
 
 ### Not yet
-- [ ] `-write` (write the merged database elsewhere)
+- [x] `-write` (write the merged database elsewhere) and `-delete`
 - [x] `-report html` (Html_minimal, `cover`'s default), as `html-classic`
 - [x] A new HTML report, `--report html` (below)
-- [ ] vim, compilation, `-annotation`, `-launch`, `-test`, `-delete`, gcov
+- [ ] vim, compilation, `-annotation`, `-launch`, `-test`, gcov
 - [ ] Streaming parse of very large `cover.14` files
 - [x] Read Sereal and Storable databases
 
