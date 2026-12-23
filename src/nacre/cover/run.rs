@@ -3,12 +3,15 @@
 //! Each test process writes one of these to `cover_db/runs/<id>/cover.14`;
 //! `cover` merges them all into `cover_db/cover.14`. Both have the same shape.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::counts::{perl_numify, CritCounts};
@@ -87,6 +90,48 @@ pub fn perl_truthy(s: &str) -> bool {
     !(s.is_empty() || s == "0")
 }
 
+/// The runs of a JSON `cover.14`, found but not decoded.
+#[derive(Deserialize)]
+struct RawDb<'a> {
+    #[serde(borrow, default)]
+    runs: HashMap<Cow<'a, str>, Option<&'a RawValue>>,
+}
+
+/// Read a `cover.14` file that may hold thousands of runs, and pass them on
+/// by id, `batch` at a time. Decoded runs take some ten times the room they
+/// do as JSON, so only one batch is decoded at once. (Sereal and Storable
+/// files are decoded whole.) Returns how the file holds names.
+pub fn for_each_run(
+    path: &Path,
+    batch: usize,
+    mut each: impl FnMut(String, Option<Run>),
+) -> Result<Names> {
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let context = || format!("parsing {}", path.display());
+    if format::detect(&bytes) != Some(format::Format::Json) {
+        let db: DbFile = format::parse(&bytes, path)?;
+        let mut runs: Vec<_> = db.runs.into_iter().collect();
+        runs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, run) in runs {
+            each(id, run);
+        }
+        return Ok(Names::Bytes);
+    }
+    let raw: RawDb = serde_json::from_slice(&bytes).with_context(context)?;
+    let mut runs: Vec<_> = raw.runs.into_iter().collect();
+    runs.sort_by(|a, b| a.0.cmp(&b.0));
+    for chunk in runs.chunks(batch.max(1)) {
+        let decoded: Vec<Result<Option<Run>, _>> = chunk
+            .par_iter()
+            .map(|(_, r)| r.map(|r| serde_json::from_str(r.get())).transpose())
+            .collect();
+        for ((id, _), run) in chunk.iter().zip(decoded) {
+            each(id.to_string(), run.with_context(context)?);
+        }
+    }
+    Ok(Names::Text)
+}
+
 /// Read a `cover.14` file, in any format Devel::Cover writes.
 pub fn read_db_file(path: &Path) -> Result<DbFile> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
@@ -95,4 +140,28 @@ pub fn read_db_file(path: &Path) -> Result<DbFile> {
         db.names = Names::Bytes;
     }
     Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_come_in_order_whatever_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join(DB_FILE);
+        fs::write(
+            &f,
+            r#"{"other":[1],"runs":{"3":{"start":"30"},"1":{"start":10},"\u0032":null}}"#,
+        )
+        .unwrap();
+        for batch in [1, 2, 100] {
+            let mut seen = Vec::new();
+            for_each_run(&f, batch, |id, r| seen.push((id, r.map(|r| r.start_num())))).unwrap();
+            let want = [("1", Some(10.0)), ("2", None), ("3", Some(30.0))];
+            assert_eq!(seen, want.map(|(id, s)| (id.to_string(), s)));
+        }
+        fs::write(&f, r#"{"runs":{"1":{"count":7}}}"#).unwrap();
+        assert!(for_each_run(&f, 1, |_, _| ()).is_err());
+    }
 }

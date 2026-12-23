@@ -29,7 +29,7 @@ use rayon::prelude::*;
 
 use super::counts::CritCounts;
 use super::model::{Cover, FileCover, Lines, Names, Outcomes, RunMeta, Statement, Subroutine};
-use super::run::{perl_truthy, read_db_file, DbFile, Run, DB_FILE};
+use super::run::{for_each_run, perl_truthy, read_db_file, DbFile, Run, DB_FILE};
 use super::structure::{file_digest, Structure};
 use super::uncoverable::{self, outcome_marks, simple_class, Uncoverable};
 
@@ -280,17 +280,13 @@ fn fold_db(db: &Path, batch: usize, diag: &mut Diagnostics) -> Result<Fold> {
     // Previously merged runs: no deletions among themselves.
     let main = db.join(DB_FILE);
     if main.exists() {
-        let DbFile { runs, names } = read_db_file(&main)?;
+        let names = for_each_run(&main, batch, |id, run| {
+            diag.runs_read += 1;
+            if let Some(run) = run {
+                fold.add_run(id, run, false, &mut diag.stdout);
+            }
+        })?;
         fold.names = names;
-        diag.runs_read += runs.len();
-        let mut runs: Vec<_> = runs
-            .into_iter()
-            .filter_map(|(k, r)| Some((k, r?)))
-            .collect();
-        runs.sort_by(|a, b| a.0.cmp(&b.0));
-        for (id, run) in runs {
-            fold.add_run(id, run, false, &mut diag.stdout);
-        }
     }
 
     // Per-process runs, parsed in parallel, folded in merge order.

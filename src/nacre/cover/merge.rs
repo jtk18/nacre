@@ -68,8 +68,8 @@ fn remove_file(run: &mut Value, file: &str) {
 #[derive(Default)]
 struct Merged {
     runs: Map<String, Value>,
-    /// file -> ids of runs holding a truthy digest for it
-    holders: HashMap<String, Vec<String>>,
+    /// file -> truthy digest -> ids of the runs holding it
+    holders: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
 impl Merged {
@@ -81,38 +81,44 @@ impl Merged {
                 continue;
             };
             for f in d.keys() {
-                let (Some(digest), Some(ids)) = (truthy_digest(run, f), self.holders.get_mut(f))
+                let (Some(digest), Some(held)) = (truthy_digest(run, f), self.holders.get_mut(f))
                 else {
                     continue;
                 };
-                ids.retain(|old| {
-                    let Some(r) = self.runs.get_mut(old) else {
-                        return false;
-                    };
-                    match truthy_digest(r, f) {
-                        Some(od) if od != digest => {
-                            remove_file(r, f);
-                            stats.changed_files.push(f.clone());
-                            false
-                        }
-                        Some(_) => true,
-                        None => false,
+                held.retain(|old, ids| {
+                    if *old == digest {
+                        return true;
                     }
+                    for id in ids {
+                        if let Some(r) = self.runs.get_mut(id) {
+                            remove_file(r, f);
+                        }
+                    }
+                    stats.changed_files.push(f.clone());
+                    false
                 });
             }
         }
         for (id, run) in from {
-            if let Some(Value::Object(d)) = run.get("digests") {
-                for f in d.keys() {
-                    if truthy_digest(&run, f).is_some() {
-                        self.holders.entry(f.clone()).or_default().push(id.clone());
+            match self.runs.get_mut(&id) {
+                Some(existing) if !run.is_null() => {
+                    // the same run again: its digests may change
+                    for ids in self.holders.values_mut().flat_map(|h| h.values_mut()) {
+                        ids.retain(|i| *i != id);
                     }
+                    merge_value(existing, run, false);
+                }
+                _ => {
+                    self.runs.insert(id.clone(), run);
                 }
             }
-            match self.runs.get_mut(&id) {
-                Some(existing) if !run.is_null() => merge_value(existing, run, false),
-                _ => {
-                    self.runs.insert(id, run);
+            let run = &self.runs[&id];
+            if let Some(Value::Object(d)) = run.get("digests") {
+                for f in d.keys() {
+                    if let Some(digest) = truthy_digest(run, f) {
+                        let held = self.holders.entry(f.clone()).or_default();
+                        held.entry(digest).or_default().push(id.clone());
+                    }
                 }
             }
         }

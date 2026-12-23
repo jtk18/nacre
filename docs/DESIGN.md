@@ -288,7 +288,10 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 - [x] A new HTML report, `--report html` (below)
 - [x] vim, nvim and compilation reports, `-annotation git`, `-launch`
 - [x] `-test`, and gcov by way of Devel::Cover's `gcov2perl`
-- [ ] Streaming parse of very large `cover.14` files
+- [x] Very large `cover.14` files: runs are found first and decoded a batch at
+  a time. A 162 MB file of 7,500 runs takes 0.3 GB of memory, not 1.7 GB.
+  (`nacre merge` and `-write` still hold everything they write.)
+- [ ] `html_basic` and `html_subtle`
 - [x] Read Sereal and Storable databases
 
 ### The HTML report
