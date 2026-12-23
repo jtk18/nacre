@@ -197,17 +197,18 @@ For `cover`'s own pages, use `--report html-classic`.
 
 ## Compatibility
 
-- **`cover` options:** `-report html|html_minimal|json|text|SonarGeneric`,
-  `-select`, `-ignore`, `-select_re`, `-ignore_re`, `-coverage`,
+- **`cover` options:** `-report` with `html`, `html_minimal`, `json`, `text`,
+  `compilation`, `vim`, `nvim` or `SonarGeneric`, `-select`, `-ignore`, `-select_re`, `-ignore_re`, `-coverage`,
   `-prefer_lib`, `-ignore_covered_err`, `-silent`, `-nosummary`,
   `-outputdir`, the HTML report's own options (`-outputfile`,
   `-summarytitle`, `-nopod`, `-data`, `-unified`, `-report_c0` to
-  `-report_c2`), `-write`, `-delete`, and extra databases. As with `cover`, `nacre cover`
-  without `-report` writes HTML.
+  `-report_c2`), `-write`, `-delete`, `-annotation git` (text report),
+  `-launch` (HTML reports), and extra databases. As with `cover`,
+  `nacre cover` without `-report` writes HTML.
 - **Databases:** JSON, Sereal and Storable. `nacre merge` and
   `-write` take JSON only.
-- **Not yet:** `-test`, `-gcov`, `-annotation`, `-launch`, and the `html_basic`,
-  `html_subtle`, `vim` and `compilation` reports.
+- **Not yet:** `-test`, `-gcov`, and the `html_basic` and `html_subtle`
+  reports.
 - **Devel::Cover:** checked against 1.51 and 1.52. With another version,
   run `nacre compare` (or `make compare`) and see whether the outputs match.
 - **SonarQube:** the XML matches Devel::Cover::Report::SonarGeneric 0.7,

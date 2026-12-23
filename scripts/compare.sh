@@ -12,6 +12,11 @@
 #   * the same for -report text (the per-line listing)
 #   * every page of -report html identical, apart from the comment saying
 #     what wrote it, the report date and the stylesheet (scripts/same-html.pl)
+#   * -report compilation to print the same lines 
+#     (scripts/same-compilation.pl says what is ignored)
+#   * coverage.vim and coverage.lua the same (-report vim and nvim), when the
+#     Template module `cover` needs for them is installed
+#     (scripts/same-editor.pl says what is ignored)
 #   * sonar_generic.xml byte-identical (-report SonarGeneric), when
 #     Devel::Cover::Report::SonarGeneric is installed (its fixed output path
 #     is redirected with perl/lib/Devel/Nacre/SonarOut.pm). Where it dies on
@@ -27,6 +32,8 @@
 # Environment:
 #   COVER_ARGS  extra options for both tools, e.g. "-select_re ^lib -silent"
 #   HTML_ARGS   options for -report html only, e.g. "-unified -data"
+#   TEXT_ARGS   options for -report text only: "-annotation git"
+#   TEMPLATE_LIB  where to find Template, if not in PERL5LIB
 #   EXTRA_DBS   pristine databases to merge in (`cover db extra...`)
 #   NAME        label for the result line
 # Prints one line: name, runs, files, cover time, nacre time, speedup, result.
@@ -46,11 +53,15 @@ NAME=${NAME:-$(basename "$PRISTINE")}
 SONAR_LIB="$ROOT/perl/lib:$ROOT/corpus/local/lib/perl5${PERL5LIB:+:$PERL5LIB}"
 SONAR=0
 PERL5LIB=$SONAR_LIB perl -MDevel::Cover::Report::SonarGeneric -e1 2>/dev/null && SONAR=1
+EDITOR_LIB="${TEMPLATE_LIB:+$TEMPLATE_LIB:}${PERL5LIB:-}"
+EDITORS=
+if PERL5LIB=$EDITOR_LIB perl -MTemplate -e1 2>/dev/null; then EDITORS="vim nvim"; fi
 COVER=$(command -v cover)
 set -f  # split on spaces, but leave globs for cover to expand
 EXTRA=(${EXTRA_DBS:-})
 ARGS=(${COVER_ARGS:-})
 HTML=(${HTML_ARGS:-})
+TEXT=(${TEXT_ARGS:-})
 set +f
 
 mkdir -p "$WORK"
@@ -101,7 +112,7 @@ run() { # tool command...
   timed "$WORK/$t.stdout" "$WORK/$t.stderr" "$@" -report json \
     -outputdir "$WORK/$t/out" "$WORK/$t/db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} || true
   extras "$t" text_
-  "$@" -report text "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
+  "$@" -report text ${TEXT[@]+"${TEXT[@]}"} "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
     >"$WORK/$t.text" 2>"$WORK/$t.text.stderr" || true
 }
 html() { # tool command...
@@ -110,6 +121,16 @@ html() { # tool command...
   "$@" -report html ${HTML[@]+"${HTML[@]}"} -outputdir "$WORK/$t/html" \
     "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
     >"$WORK/$t.html.stdout" 2>"$WORK/$t.html.stderr" || true
+}
+lists() { # tool command...
+  local t=$1 r; shift
+  extras "$t" text_
+  "$@" -silent -nosummary -report compilation "$WORK/$t/text_db" ${X[@]+"${X[@]}"} \
+    ${ARGS[@]+"${ARGS[@]}"} >"$WORK/$t.compilation" 2>/dev/null || true
+  for r in $EDITORS; do
+    PERL5LIB=$EDITOR_LIB "$@" -nosummary -report $r -outputdir "$WORK/$t/editor" \
+      "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} >"$WORK/$t.$r.stdout" 2>/dev/null || true
+  done
 }
 write() { # tool command...
   local t=$1; shift
@@ -130,6 +151,8 @@ if [[ $WRITES == 1 ]]; then
   write dc cover
   write nacre "$NACRE" cover
 fi
+lists dc cover
+lists nacre "$NACRE" cover
 html dc cover
 html nacre "$NACRE" cover
 if [[ $SONAR == 1 ]]; then
@@ -182,6 +205,13 @@ for t in dc nacre; do
   sed -e "s|$WORK/$t/|<W>/|g" "$WORK/$t.text" >"$WORK/$t.text.n"
 done
 
+# The version column of `-annotation git` is always blank in `cover`'s
+if [[ " ${TEXT_ARGS:-} " == *" git "* ]]; then
+  grep -qE '^.{10}[0-9a-f]{8} ' "$WORK/nacre.text.n" || echo "no versions" >>"$WORK/nacre.text.n"
+  LC_ALL=C sed -E 's/^(.{10})[0-9a-f]{8} /\1         /' "$WORK/nacre.text.n" >"$WORK/nacre.text.n2"
+  mv "$WORK/nacre.text.n2" "$WORK/nacre.text.n"
+fi
+
 same() { # normaliser a b: identical, or identical once normalised
   cmp -s "$2" "$3" && return 0
   cmp -s <("$ROOT/scripts/$1" "$2") <("$ROOT/scripts/$1" "$3") \
@@ -201,6 +231,16 @@ else
 fi
 same normalize-stdout.pl "$WORK/dc.stdout.n" "$WORK/nacre.stdout.n" || result="$result STDOUT-DIFF"
 same normalize-stdout.pl "$WORK/dc.text.n" "$WORK/nacre.text.n" || result="$result TEXT-DIFF"
+"$ROOT/scripts/same-compilation.pl" "$WORK/dc.compilation" "$WORK/nacre.compilation" \
+  >"$WORK/compilation.diff" || result="$result COMPILATION-DIFF"
+for r in $EDITORS; do
+  case $r in vim) f=coverage.vim ;; *) f=coverage.lua ;; esac
+  "$ROOT/scripts/same-editor.pl" "$WORK/dc/editor/$f" "$WORK/nacre/editor/$f" >"$WORK/$r.diff" 2>&1 ||
+    result="$result $(echo $r | tr a-z A-Z)-DIFF"
+  cmp -s <(tail -1 "$WORK/dc.$r.stdout" | sed "s|$WORK/dc/|<W>/|g") \
+    <(tail -1 "$WORK/nacre.$r.stdout" | sed "s|$WORK/nacre/|<W>/|g") ||
+    result="$result $(echo $r | tr a-z A-Z)-STDOUT-DIFF"
+done
 "$ROOT/scripts/same-html.pl" "$WORK/dc/html" "$WORK/nacre/html" "$WORK/dc" "$WORK/nacre" \
   >"$WORK/html.diff" || result="$result HTML-DIFF"
 if [[ $WRITES == 1 ]]; then

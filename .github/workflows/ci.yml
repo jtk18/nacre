@@ -31,8 +31,7 @@ jobs:
 
   # nacre must produce exactly what `cover` produces: run the convoluted
   # fixture distribution through every scenario in scripts/fixtures.sh and
-  # compare cover.json, stdout, the text report, the HTML pages and
-  # SonarGeneric XML.
+  # compare cover.json, stdout and every report they both write.
   parity:
     name: Same as cover (perl ${{ matrix.perl }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -58,11 +57,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template
       - name: Install Devel::Cover ${{ matrix.dc }}
         run: |
           cpanm -n --quiet -L ~/perl5 \
-            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal
+            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal Template
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
       - name: Choose the JSON backend

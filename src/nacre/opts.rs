@@ -92,11 +92,24 @@ pub struct ReportArgs {
     /// html/index.html in the output directory;
     /// html-classic: the pages `cover -report html` writes, starting at
     /// coverage.html in the output directory;
+    /// compilation: a line for each uncovered thing on stdout, worded like
+    /// Perl's errors, for an editor to step through;
+    /// vim, nvim: coverage.vim or coverage.lua in the output directory, a
+    /// script to source that shows coverage as signs beside the code;
     /// sonarsummary: SonarQube's coverage measures per file next to
     /// Devel::Cover's total, on stdout.
     #[arg(long, value_name = "FORMAT", ignore_case = true,
-          value_parser = ["json", "text", "html", "html-classic", "sonargeneric", "sonarsummary"])]
+          value_parser = ["json", "text", "html", "html-classic", "compilation", "vim", "nvim",
+                          "sonargeneric", "sonarsummary"])]
     pub report: Vec<String>,
+    /// Add columns to the text report. git: the commit, author and date that
+    /// last changed each line ($DEVEL_COVER_GIT_ANNOTATE holds extra options
+    /// for `git blame`).
+    #[arg(long, value_name = "WHAT", ignore_case = true, value_parser = ["git"])]
+    pub annotation: Vec<String>,
+    /// Open the HTML report when it's written, with $BROWSER if set.
+    #[arg(long)]
+    pub launch: bool,
     /// Same as --report json.
     #[arg(long)]
     pub json: bool,
@@ -152,9 +165,10 @@ pub struct ReportArgs {
 /// Options of the HTML reports, most of them `cover -report html`'s.
 #[derive(Args, Debug, Clone)]
 pub struct HtmlArgs {
-    /// html-classic: name of the main page.
-    #[arg(long, default_value = "coverage.html", value_name = "FILE")]
-    pub outputfile: String,
+    /// html-classic, vim, nvim: name of the file [default: coverage.html,
+    /// coverage.vim, coverage.lua]
+    #[arg(long, value_name = "FILE")]
+    pub outputfile: Option<String>,
     /// html, html-classic: heading of the main page [default: the
     /// distribution's name, or "Coverage Summary" for html-classic]
     #[arg(long, value_name = "TEXT")]

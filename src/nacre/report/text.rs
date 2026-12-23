@@ -10,7 +10,7 @@ use std::path::Path;
 
 use regex::bytes::Regex;
 
-use super::perl_print_bytes;
+use super::{blame, perl_print_bytes};
 use crate::cover::model::{Cover, FileCover, Names, Outcomes};
 use crate::cover::run::perl_truthy;
 use crate::cover::summary::{condition_count, err_chk, CRITERIA, CRITERIA_SHORT};
@@ -24,6 +24,8 @@ pub struct TextOptions<'a> {
     pub ignore_covered_err: bool,
     /// Where relative file names are read from (the current directory).
     pub base: &'a Path,
+    /// `-annotation git`
+    pub git: bool,
 }
 
 /// One cell of coverage, as the report's criterion objects present it.
@@ -194,6 +196,11 @@ fn print_statement(
     let crits: Vec<(&str, &str)> = shown(opts).collect();
     let mut fmt = String::from("%-5s %3s ");
     let mut args = vec!["line", "err"];
+    let blame_columns: &[(&str, usize)] = if opts.git { &blame::COLUMNS } else { &[] };
+    for (heading, width) in blame_columns {
+        fmt.push_str(&format!("%-{width}s "));
+        args.push(heading);
+    }
     for (_, short) in &crits {
         fmt.push_str("%6s ");
         args.push(short);
@@ -224,6 +231,15 @@ fn print_statement(
         }
     }
 
+    let mut blamed = Vec::new();
+    if opts.git && !lines.is_empty() {
+        print(
+            out,
+            &format!("cover: Getting git annotation information for {file}\n"),
+        );
+        blamed = blame::blame(opts.base, &names.path(Path::new(""), file), file);
+    }
+
     'line: for (i, l) in lines.iter().enumerate() {
         let n = i as i64 + 1;
         autoloader = autoloader || use_autoloader.is_match(l);
@@ -241,6 +257,10 @@ fn print_statement(
                 if first { n.to_string() } else { String::new() },
                 String::new(),
             ];
+            for (a, (_, width)) in blame_columns.iter().enumerate() {
+                let text = blamed.get(i).filter(|_| first).map_or("", |b| &b[a]);
+                row.push(text.chars().take(*width).collect());
+            }
             let mut error = false;
             let mut more = false;
             for q in cells.iter_mut() {
@@ -313,7 +333,7 @@ fn print_branches(out: &mut Vec<u8>, fc: &FileCover, ice: bool) {
     print(out, "\n\n");
 }
 
-fn headers(type_: Option<&str>) -> &'static [&'static str] {
+pub(super) fn headers(type_: Option<&str>) -> &'static [&'static str] {
     match type_ {
         Some("and_2") | Some("or_2") => &["l", "!l"],
         Some("and_3") => &["!l", "l&&!r", "l&&r"],
@@ -321,6 +341,15 @@ fn headers(type_: Option<&str>) -> &'static [&'static str] {
         Some("xor_4") => &["l&&r", "l&&!r", "!l&&r", "!l&&!r"],
         _ => &[],
     }
+}
+
+pub(super) fn condition_text(c: &Outcomes) -> String {
+    format!(
+        "{} {} {}",
+        c.left.as_deref().unwrap_or(""),
+        c.op.as_deref().unwrap_or(""),
+        c.right.as_deref().unwrap_or("")
+    )
 }
 
 fn print_conditions(out: &mut Vec<u8>, fc: &FileCover, ice: bool) {
@@ -363,12 +392,7 @@ fn print_conditions(out: &mut Vec<u8>, fc: &FileCover, ice: bool) {
                 o.percentage()
             );
             let cols = o.columns();
-            let text = format!(
-                "{} {} {}",
-                c.left.as_deref().unwrap_or(""),
-                c.op.as_deref().unwrap_or(""),
-                c.right.as_deref().unwrap_or("")
-            );
+            let text = condition_text(c);
             let mut args: Vec<&str> = vec![loc, if o.errors(ice) > 0 { "***" } else { "" }, &pct];
             args.extend(cols.iter().map(String::as_str));
             args.push(&text);

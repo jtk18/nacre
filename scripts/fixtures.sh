@@ -19,7 +19,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CORPUS=${NACRE_CORPUS:-$ROOT/corpus}
 NACRE=${NACRE:-$ROOT/target/release/nacre}
 FIX=$ROOT/fixtures/convoluted
-SCENARIOS=(basic serial ignore-t changed flip-flop premerged deleted ice nacre-runner options multi blib)
+SCENARIOS=(basic serial ignore-t changed flip-flop premerged deleted ice nacre-runner options multi blib annotate)
 
 setup() { # scenario -> prints src dir
   local d=$CORPUS/fixtures/$1
@@ -82,6 +82,18 @@ run_scenario() {
         sleep 1; edit_conditions
         prove_cover "$d/src/cover_db_b" "" t/twins.t t/conditions.t
         rm -rf "$d/pristine_b"; cp -R "$d/src/cover_db_b" "$d/pristine_b" ;;
+      annotate) # lines from two commits, by authors with awkward names
+        commit() { # name, date
+          git add -A lib t
+          GIT_AUTHOR_DATE="$2" GIT_COMMITTER_DATE="$2" git -c user.name="$1" -c user.email=x@example.com \
+            -c commit.gpgsign=false commit -q --no-verify -m "$1"
+        }
+        git init -q
+        commit "Zoë Longname-Overflowing" "2024-02-29T23:59:59Z"
+        edit_conditions
+        perl -pi -e 's/^(use strict;)$/$1 # again/' lib/Nacre/Fixture/*.pm
+        commit "Al" "2025-07-01T12:00:00Z"
+        prove_cover "$db" ",+ignore,^t/" -j8 -r t ;;
       blib) # tests run against blib/, reported with -prefer_lib
         mkdir -p blib; cp -R lib blib/lib
         PROVE_LIB=-b prove_cover "$db" "" -j8 -r t ;;
@@ -105,6 +117,9 @@ run_scenario() {
       cmp_with "$s:silent" "-silent -coverage -statement,-time" || rc=1
       return $rc ;;
     multi) cmp_with "$s" "" "$d/pristine_b" ;;
+    # `cover` names the wrong author unless blame repeats it on every line,
+    # and can't annotate a file with a space in its name
+    annotate) DEVEL_COVER_GIT_ANNOTATE=--line-porcelain TEXT_ARGS="-annotation git" cmp_with "$s" "-ignore_re odd" ;;
     blib)
       local rc=0
       cmp_with "$s" "" || rc=1

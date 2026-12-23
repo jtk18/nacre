@@ -186,6 +186,22 @@ These are reproduced unless noted, so output stays identical.
    holds counts that can't be placed and reports as `n/a`. With a second
    database they are read in time, and kept. nacre always keeps them. It also
    leaves the databases it reads unmerged, unless one of them is `DIR`.
+15. **`cover -annotation git` names the wrong people.** It reads
+   `git blame --porcelain`, which gives a commit's author and date only where
+   the commit first appears, and shows every later line with those of the last
+   commit it met for the first time. Its version column is always blank, and a
+   file with a space in its path gets no annotation. nacre gets all three
+   right. `cover`'s authors and dates are right, and match nacre's, with
+   `DEVEL_COVER_GIT_ANNOTATE=--line-porcelain`.
+16. **`cover -report compilation` leaves out line numbers.** Of several
+   conditions of one type on a line, only the first has it; the others say
+   `at FILE line :`. nacre always prints it. It also lists everything in line
+   order, where `cover` lists statements, subroutines and pod in random order.
+17. **The sign `cover -report vim` shows is random.** Its documentation says a
+   line with several criteria shows the last of pod, subroutine, statement,
+   branch and condition, but the script lists them in a Perl hash's order,
+   which changes from run to run. nacre keeps to the documented order, in vim
+   and nvim.
 
 ## How it's verified
 
@@ -196,6 +212,9 @@ option syntax) on copies of the same database. It requires:
 * byte-identical `cover.json` (or identical up to tied run order),
 * identical stdout: progress messages and the summary table,
 * an identical `-report text` listing,
+* the same lines from `-report compilation` and the same scripts from
+  `-report vim` and `nvim` (`scripts/same-compilation.pl` and
+  `scripts/same-editor.pl` say what is let through: quirks 16 and 17),
 * the same `-report html` pages, compared by `scripts/same-html.pl`, which
   ignores only the generator comment, the date, the work directory's name
   and the stylesheet,
@@ -264,7 +283,8 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 - [x] `-write` (write the merged database elsewhere) and `-delete`
 - [x] `-report html` (Html_minimal, `cover`'s default), as `html-classic`
 - [x] A new HTML report, `--report html` (below)
-- [ ] vim, compilation, `-annotation`, `-launch`, `-test`, gcov
+- [x] vim, nvim and compilation reports, `-annotation git`, `-launch`
+- [ ] `-test`, gcov
 - [ ] Streaming parse of very large `cover.14` files
 - [x] Read Sereal and Storable databases
 

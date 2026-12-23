@@ -12,7 +12,7 @@ use clap::Parser;
 
 use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::merge;
-use nacre::report;
+use nacre::report::{self, editor::Editor};
 use nacre::test_runner::{self, TestOptions};
 use opts::{Command, DeleteArgs, MergeArgs, Opts, ReportArgs, RunArgs, TestArgs};
 
@@ -42,7 +42,13 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         return argv;
     }
     argv[1] = "report".into();
-    let negatable = ["summary", "silent", "prefer_lib", "ignore_covered_err"];
+    let negatable = [
+        "summary",
+        "silent",
+        "prefer_lib",
+        "ignore_covered_err",
+        "launch",
+    ];
     // `=s` options: Getopt::Long takes the next argument as the value even
     // when it starts with "-" (as in `-coverage -time`).
     let with_value = [
@@ -52,6 +58,7 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         "select_re",
         "ignore_re",
         "report",
+        "annotation",
         "outputdir",
         "outputfile",
         "summarytitle",
@@ -117,6 +124,10 @@ fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
         };
         // nacre has only the --no- form of this, and `-write` implies it
         if flag == "--summary" || flag == "--no-summary" {
+            continue;
+        }
+        if flag == "--no-launch" {
+            out.retain(|a| a != "--launch");
             continue;
         }
         out.push(match value {
@@ -228,7 +239,37 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
         out.write_all(&report::perl_print_bytes(&table))?;
     }
     for r in &reports {
+        let mut page = None;
         match r.as_str() {
+            "compilation" => out.write_all(&report::compilation::report(
+                &cover,
+                &report::compilation::Options {
+                    files: &files,
+                    show: &show,
+                    ignore_covered_err: args.ignore_covered_err,
+                },
+            ))?,
+            "vim" | "nvim" => {
+                let (editor, name, kind) = match r.as_str() {
+                    "vim" => (Editor::Vim, "coverage.vim", "Vim"),
+                    _ => (Editor::Nvim, "coverage.lua", "Neovim Lua"),
+                };
+                let script = report::editor::script(
+                    &cover,
+                    editor,
+                    &report::editor::Options {
+                        files: &files,
+                        show: &show,
+                        ignore_covered_err: args.ignore_covered_err,
+                    },
+                );
+                let name = args.html.outputfile.as_deref().unwrap_or(name);
+                let path = format!("{outputdir}/{name}");
+                fs::write(&path, script).with_context(|| format!("writing {path}"))?;
+                if !args.silent {
+                    writeln!(out, "{kind} script written to {path}")?;
+                }
+            }
             "json" => {
                 let path = format!("{outputdir}/cover.json");
                 writeln!(out, "JSON sent to {path}")?;
@@ -246,6 +287,7 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         show: &show,
                         ignore_covered_err: args.ignore_covered_err,
                         base: &args.db.base,
+                        git: !args.annotation.is_empty(),
                     },
                 );
                 out.write_all(&text)?;
@@ -282,6 +324,7 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                 if !args.silent {
                     writeln!(out, "HTML report written to {}", path.display())?;
                 }
+                page = Some(path);
             }
             "html-classic" => {
                 let h = &args.html;
@@ -308,7 +351,10 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         base: &args.db.base,
                         date: &nacre::perlfmt::local_date(),
                         layout: &report::classic::Layout {
-                            outputfile: h.outputfile.clone(),
+                            outputfile: h
+                                .outputfile
+                                .clone()
+                                .unwrap_or_else(|| "coverage.html".into()),
                             title: h
                                 .summarytitle
                                 .clone()
@@ -323,6 +369,7 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                 if !args.silent {
                     writeln!(out, "HTML output written to {}\ndone.", path.display())?;
                 }
+                page = Some(path);
             }
             "sonargeneric" => {
                 // Devel::Cover::Report::SonarGeneric always writes
@@ -378,6 +425,13 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
             }
             other => anyhow::bail!("unknown report {other}"),
         }
+        if args.launch {
+            out.flush()?;
+            match page {
+                Some(path) => launch(&path),
+                None => eprintln!("The launch option is not available for the {r} report."),
+            }
+        }
     }
     out.flush()?;
     if args.verbose {
@@ -390,6 +444,25 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Open a page in the user's browser, without waiting for it.
+fn launch(page: &Path) {
+    let browser = std::env::var("BROWSER").ok().filter(|b| !b.is_empty());
+    let default = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let browser = browser.as_deref().unwrap_or(default);
+    let started = std::process::Command::new(browser)
+        .arg(page)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("nacre: can't open {} with {browser}: {e}", page.display());
+    }
 }
 
 fn do_merge(args: &MergeArgs) -> Result<()> {

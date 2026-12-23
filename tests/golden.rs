@@ -119,6 +119,7 @@ fn convoluted_text_report_matches_cover() {
             show: &show,
             ignore_covered_err: false,
             base: &base,
+            git: false,
         },
     );
     let want = fs::read(root().join("tests/golden/convoluted/text.txt")).unwrap();

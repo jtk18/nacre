@@ -304,6 +304,18 @@ pub fn gmtime(t: f64) -> String {
     )
 }
 
+/// Perl's `scalar localtime $t`.
+pub fn localtime(t: i64) -> String {
+    // SAFETY: localtime_r only writes the struct it is given.
+    let offset = unsafe {
+        let t = t as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm.tm_gmtoff
+    };
+    gmtime((t + offset as i64) as f64)
+}
+
 /// The local date and time as `YYYY-MM-DD hh:mm:ss`.
 pub fn local_date() -> String {
     // SAFETY: localtime_r only writes the struct it is given.

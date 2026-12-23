@@ -1,6 +1,9 @@
 //! Reports compatible with Devel::Cover's.
 
+mod blame;
 pub mod classic;
+pub mod compilation;
+pub mod editor;
 mod entities;
 pub mod files;
 pub mod html;
