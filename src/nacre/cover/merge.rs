@@ -255,9 +255,18 @@ pub fn write_db(db: &Path, extra: &[PathBuf], into: &Path, base: &Path) -> Resul
 
 /// Whether a directory looks like a Devel::Cover database, or could become
 /// one: `Devel::Cover::DB::is_valid`. Devel::Cover accepts any file whose
-/// name contains "runs" or "structure"; here it must be that.
+/// name contains "runs" or "structure"; here it must be that. Reports may be
+/// in there too: `cover` merges the runs into cover.14 before it writes any,
+/// which is how it knows, but nacre leaves them where they are.
 pub fn is_valid(db: &Path) -> bool {
     if !db.exists() || db.join(DB_FILE).exists() {
+        return true;
+    }
+    let mut runs = fs::read_dir(db.join("runs"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    if runs.any(|r| r.path().join(DB_FILE).exists()) {
         return true;
     }
     let Ok(entries) = fs::read_dir(db) else {
@@ -463,6 +472,11 @@ mod tests {
         assert!(is_valid(&d));
         fs::write(d.join("notes about runs.txt"), "").unwrap();
         assert!(!is_valid(&d));
+        fs::create_dir_all(d.join("runs/1.2.3")).unwrap();
+        assert!(!is_valid(&d), "a directory called runs isn't enough");
+        fs::write(d.join("runs/1.2.3").join(DB_FILE), "{}").unwrap();
+        assert!(is_valid(&d), "a report beside runs");
+        fs::remove_dir_all(d.join("runs")).unwrap();
         fs::write(d.join(DB_FILE), "{}").unwrap();
         assert!(is_valid(&d));
         assert!(!is_valid(&d.join(DB_FILE)), "a file");

@@ -663,7 +663,14 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
     let tests = select_tests(&args.run)?;
     let db = std::env::current_dir()?.join(args.report.db.path());
     if !args.no_cover && !args.keep_db && db.exists() {
-        fs::remove_dir_all(&db).with_context(|| format!("removing old {}", db.display()))?;
+        if !merge::is_valid(&db) {
+            anyhow::bail!(
+                "{} has other things in it than a Devel::Cover database, so it won't be \
+                 deleted to start afresh; choose another --db, or use --keep-db",
+                db.display()
+            );
+        }
+        merge::delete_db(&db)?;
     }
     let lib = PerlLib::new()?;
     let mut topts = test_options(&args.run, tests.clone(), &lib)?;

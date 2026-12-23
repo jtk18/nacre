@@ -243,3 +243,17 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+/// `nacre test` starts by deleting the old database: only ever a database.
+#[test]
+fn test_deletes_nothing_but_a_database() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("precious.txt"), "x").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nacre"))
+        .current_dir(dir.path())
+        .args(["test", "--db", "."])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(dir.path().join("precious.txt").exists());
+}
