@@ -18,3 +18,9 @@ Cargo.lock
 
 /target
 .DS_Store
+
+# Downloaded CPAN dists + their Devel::Cover data (scripts/corpus.sh)
+/corpus
+# Devel::Cover databases from local runs (golden test databases are tracked)
+cover_db/
+!/tests/golden/**/cover_db/

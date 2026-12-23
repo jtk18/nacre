@@ -8,6 +8,10 @@ description = "A Perl coverage utility."
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[lib]
+name = "nacre"
+path = "src/nacre/lib.rs"
+
 [[bin]]
 name = "nacre"
 path = "src/nacre/main.rs"
@@ -16,5 +20,17 @@ path = "src/nacre/main.rs"
 anyhow = "1.0.79"
 clap = { version = "4", features = ["derive"] }
 crossbeam = "0.8"
+libc = "0.2"
+md-5 = "0.10"
 num_cpus = "1.16"
-tokio = { version = "1.35.1", features = ["full"] }
+rayon = "1.10"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

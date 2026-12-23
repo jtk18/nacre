@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Differential test of nacre against Devel::Cover's `cover`.
+#
+#   scripts/compare.sh <source dir> <pristine cover_db> [work dir]
+#
+# Runs `cover ARGS` and `nacre cover ARGS` (nacre's mode that takes cover's
+# option syntax) on separate copies of the database, from <source dir> since
+# database paths are relative to where the tests ran, and requires:
+#   * cover.json byte-identical (-report json)
+#   * stdout identical: progress messages and summary table, with each
+#     tool's work directory normalised
+#   * the same for -report text (the per-line listing)
+#   * sonar_generic.xml byte-identical (-report SonarGeneric), when
+#     Devel::Cover::Report::SonarGeneric is installed (its fixed output path
+#     is redirected with perl/lib/Devel/Nacre/SonarOut.pm). Where it dies on
+#     a file with no statement data, nacre leaves the file out instead, and
+#     the comparison is with SonarGeneric run with those files -ignore_re'd.
+#   * nacre on the database `cover` just merged (cover.14 instead of runs/)
+#     to give the same cover.json again, and `cover` on one nacre merged
+# Where Devel::Cover's own output order is random (runs with equal start
+# times), outputs that differ only in that order count as identical.
+#
+# Environment:
+#   COVER_ARGS  extra options for both tools, e.g. "-select_re ^lib -silent"
+#   EXTRA_DBS   pristine databases to merge in (`cover db extra...`)
+#   NAME        label for the result line
+# Prints one line: name, runs, files, cover time, nacre time, speedup, result.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NACRE=${NACRE:-$ROOT/target/release/nacre}
+SRC=$(cd "$1" && pwd)
+PRISTINE=$(cd "$2" && pwd)
+WORK=${3:-$(mktemp -d "${TMPDIR:-/tmp}/nacre-compare.XXXXXX")}
+NAME=${NAME:-$(basename "$PRISTINE")}
+# SonarGeneric may live in the corpus libraries; only its run gets them
+# (they could change what `cover` itself loads, e.g. Pod::Coverage).
+SONAR_LIB="$ROOT/perl/lib:$ROOT/corpus/local/lib/perl5${PERL5LIB:+:$PERL5LIB}"
+SONAR=0
+PERL5LIB=$SONAR_LIB perl -MDevel::Cover::Report::SonarGeneric -e1 2>/dev/null && SONAR=1
+COVER=$(command -v cover)
+set -f  # split on spaces, but leave globs for cover to expand
+EXTRA=(${EXTRA_DBS:-})
+ARGS=(${COVER_ARGS:-})
+set +f
+
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+# Each tool gets its own tree: db/ (json run), text_db/ (text run),
+# extra<N>/ and text_extra<N>/ (databases merged in, which `cover` also
+# merges in place), out/.
+for t in dc nacre; do
+  rm -rf "${WORK:?}/$t"; mkdir -p "$WORK/$t"
+  cp -R "$PRISTINE" "$WORK/$t/db"
+  cp -R "$PRISTINE" "$WORK/$t/text_db"
+  [[ $SONAR == 1 ]] && cp -R "$PRISTINE" "$WORK/$t/sonar_db"
+  i=0
+  while [[ $i -lt ${#EXTRA[@]} ]]; do
+    cp -R "${EXTRA[$i]}" "$WORK/$t/extra$i"
+    cp -R "${EXTRA[$i]}" "$WORK/$t/text_extra$i"
+    [[ $SONAR == 1 ]] && cp -R "${EXTRA[$i]}" "$WORK/$t/sonar_extra$i"
+    i=$((i + 1))
+  done
+done
+rm -rf "$WORK/merged_out" "$WORK/nmerge_db" "$WORK/nmerge_out"
+runs=$(ls "$PRISTINE/runs" 2>/dev/null | wc -l | tr -d ' ')
+
+extras() { # tool prefix -> sets X to the extra database paths (bash 3.2)
+  X=()
+  local i=0
+  while [[ $i -lt ${#EXTRA[@]} ]]; do X+=("$WORK/$1/$2extra$i"); i=$((i + 1)); done
+}
+
+# Wall time of a command, measured from inside one perl so startup of the
+# timer itself isn't counted.
+timed() { # outfile errfile cmd...
+  perl -MTime::HiRes=time -e 'my ($o,$e)=splice @ARGV,0,2; my $t=time;
+    open STDOUT, ">", $o or die; open STDERR, ">", $e or die;
+    my $rc = system @ARGV;
+    open my $fh, ">", "$o.time" or die; printf $fh "%.4f", time-$t; exit($rc>>8)' "$@"
+}
+"$NACRE" --version >/dev/null  # first exec of a new binary is slow on macOS
+cd "$SRC"
+
+run() { # tool command...
+  local t=$1; shift
+  extras "$t" ""
+  timed "$WORK/$t.stdout" "$WORK/$t.stderr" "$@" -report json \
+    -outputdir "$WORK/$t/out" "$WORK/$t/db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} || true
+  extras "$t" text_
+  "$@" -report text "$WORK/$t/text_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
+    >"$WORK/$t.text" 2>"$WORK/$t.text.stderr" || true
+}
+run dc cover
+run nacre "$NACRE" cover
+if [[ $SONAR == 1 ]]; then
+  extras dc sonar_
+  PERL5LIB=$SONAR_LIB NACRE_SONAR_OUT="$WORK/dc.sonar.xml" perl -MDevel::Nacre::SonarOut "$COVER" -silent \
+    -report SonarGeneric "$WORK/dc/sonar_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
+    >/dev/null 2>"$WORK/dc.sonar.stderr" || true
+  extras nacre sonar_
+  "$NACRE" cover -silent -report SonarGeneric -outputdir "$WORK/nacre/sonar_out" \
+    "$WORK/nacre/sonar_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} \
+    >/dev/null 2>"$WORK/nacre.sonar.stderr" || true
+  [[ -e $WORK/nacre/sonar_out/sonar_generic.xml ]] &&
+    mv "$WORK/nacre/sonar_out/sonar_generic.xml" "$WORK/nacre.sonar.xml"
+  # Files nacre leaves out (no statement data) are where SonarGeneric dies:
+  # compare against SonarGeneric run without them. Names are read as bytes,
+  # i.e. the characters Devel::Cover holds.
+  LEFT_OUT=()
+  while IFS= read -r re; do LEFT_OUT+=(-ignore_re "$re"); done < <(
+    perl -ne 'print "^", join("", map { /[A-Za-z0-9_\/]/ ? $_ : ord() < 128 ? "\\$_" : sprintf "\\x{%x}", ord } split //, $1), "\$\n" if /^nacre: sonar_generic\.xml: left out (.*): no statement data$/' \
+      "$WORK/nacre.sonar.stderr")
+  if [[ ${#LEFT_OUT[@]} -gt 0 ]]; then
+    rm -rf "$WORK/dc/sonar_db" && cp -R "$PRISTINE" "$WORK/dc/sonar_db"
+    extras dc sonar_
+    PERL5LIB=$SONAR_LIB NACRE_SONAR_OUT="$WORK/dc.sonar.xml" perl -MDevel::Nacre::SonarOut "$COVER" -silent \
+      -report SonarGeneric "$WORK/dc/sonar_db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} "${LEFT_OUT[@]}" \
+      >/dev/null 2>"$WORK/dc.sonar.stderr" || true
+    SONAR_NOTE=" (sonar: $(( ${#LEFT_OUT[@]} / 2 )) statement-less file(s) left out)"
+  fi
+fi
+dc_t=$(cat "$WORK/dc.stdout.time"); nacre_t=$(cat "$WORK/nacre.stdout.time")
+
+# Interop: nacre on the database cover merged; cover on one nacre merged.
+cp -R "$PRISTINE" "$WORK/nmerge_db"
+"$NACRE" merge --db "$WORK/nmerge_db" >/dev/null
+extras dc ""
+"$NACRE" cover -silent -nosummary -report json -outputdir "$WORK/merged_out" \
+  "$WORK/dc/db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} >/dev/null 2>&1 || true
+if [[ ${#EXTRA[@]} -eq 0 ]]; then
+  cover -silent -nosummary -report json -outputdir "$WORK/nmerge_out" \
+    "$WORK/nmerge_db" ${ARGS[@]+"${ARGS[@]}"} >/dev/null 2>&1 || true
+fi
+
+for t in dc nacre; do
+  sed -e "s|$WORK/$t/|<W>/|g" "$WORK/$t.stdout" >"$WORK/$t.stdout.n"
+  sed -e "s|$WORK/$t/|<W>/|g" "$WORK/$t.text" >"$WORK/$t.text.n"
+done
+
+same() { # normaliser a b: identical, or identical once normalised
+  cmp -s "$2" "$3" && return 0
+  cmp -s <("$ROOT/scripts/$1" "$2") <("$ROOT/scripts/$1" "$3") \
+    && { tie_note=" (run ties reordered)"; return 0; }
+  return 1
+}
+missing() { [[ ! -e $1 ]]; }
+result= tie_note=
+if missing "$WORK/dc/out/cover.json"; then
+  missing "$WORK/nacre/out/cover.json" || result="JSON-DIFF"
+else
+  same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/nacre/out/cover.json" || result="JSON-DIFF"
+  same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/merged_out/cover.json" || result="$result MERGED-DIFF"
+  if [[ ${#EXTRA[@]} -eq 0 ]]; then
+    same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/nmerge_out/cover.json" || result="$result NACRE-MERGE-DIFF"
+  fi
+fi
+same normalize-stdout.pl "$WORK/dc.stdout.n" "$WORK/nacre.stdout.n" || result="$result STDOUT-DIFF"
+same normalize-stdout.pl "$WORK/dc.text.n" "$WORK/nacre.text.n" || result="$result TEXT-DIFF"
+if [[ $SONAR == 1 ]]; then
+  if [[ -e $WORK/dc.sonar.xml || -e $WORK/nacre.sonar.xml ]]; then
+    cmp -s "$WORK/dc.sonar.xml" "$WORK/nacre.sonar.xml" || result="$result SONAR-DIFF"
+  fi
+fi
+if [[ -z $result ]]; then result="ok$tie_note${SONAR_NOTE:-}"; else result="${result# } (see $WORK)"; fi
+
+files=$(awk '/^-+ /{n++; next} n==2' "$WORK/nacre.stdout" | grep -vc '^Total ' || true)
+perl -e 'my ($n,$r,$f,$dc,$na,$res)=@ARGV;
+  printf "%-36s %6d runs %5d files  cover %8.3fs  nacre %7.3fs  %7.1fx  %s\n",
+  $n,$r,$f,$dc,$na,$dc/($na||1e-9),$res' "$NAME" "$runs" "$files" "$dc_t" "$nacre_t" "$result"
+[[ $result == ok* ]]

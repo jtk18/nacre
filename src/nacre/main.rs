@@ -1,11 +1,549 @@
-mod cover;
+mod compare;
 mod opts;
-mod test_runner;
 
-use opts::Opts;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
 
+use anyhow::{Context, Result};
 use clap::Parser;
 
-fn main() {
-    let opts = Opts::parse();
+use nacre::cover::db::{self, LoadOptions};
+use nacre::report;
+use nacre::test_runner::{self, TestOptions};
+use opts::{Command, MergeArgs, Opts, ReportArgs, RunArgs, TestArgs};
+
+fn main() -> ExitCode {
+    let opts = Opts::parse_from(cover_compat(std::env::args().collect()));
+    let result = match opts.command {
+        Command::Report(cmd) => do_report(&cmd.args, &cmd.dbs).map(|_| ExitCode::SUCCESS),
+        Command::Test(args) => do_test(&args),
+        Command::Merge(args) => do_merge(&args).map(|_| ExitCode::SUCCESS),
+        Command::Compare(args) => compare::run(&args),
+    };
+    match result {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("nacre: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `nacre cover <cover's options>`: accept `cover`'s Getopt::Long spelling
+/// (`-report text`, `-select_re=^lib`, `-nosummary`) by rewriting it to
+/// `nacre report` flags.
+fn cover_compat(mut argv: Vec<String>) -> Vec<String> {
+    if argv.get(1).map(String::as_str) != Some("cover") {
+        return argv;
+    }
+    argv[1] = "report".into();
+    let negatable = ["summary", "silent", "prefer_lib", "ignore_covered_err"];
+    // `=s` options: Getopt::Long takes the next argument as the value even
+    // when it starts with "-" (as in `-coverage -time`).
+    let with_value = [
+        "coverage",
+        "select",
+        "ignore",
+        "select_re",
+        "ignore_re",
+        "report",
+        "outputdir",
+    ];
+    let mut out = argv[..2].to_vec();
+    let mut rest = argv[2..].iter();
+    while let Some(a) = rest.next() {
+        let Some(opt) = a
+            .strip_prefix('-')
+            .filter(|o| o.len() > 1 && !o.starts_with('-'))
+        else {
+            out.push(a.clone());
+            continue;
+        };
+        let (name, value) = match opt.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None if with_value.contains(&opt) => (opt, rest.next().cloned()),
+            None => (opt, None),
+        };
+        let flag = match name
+            .strip_prefix("no")
+            .map(|n| n.trim_start_matches(['-', '_']))
+        {
+            Some(n) if negatable.contains(&n) => format!("--no-{}", n.replace('_', "-")),
+            _ => format!("--{}", name.replace('_', "-")),
+        };
+        // `cover` summarises by default; nacre's flag is only --no-summary.
+        if flag == "--summary" {
+            continue;
+        }
+        out.push(match value {
+            Some(v) => format!("{flag}={v}"),
+            None => flag,
+        });
+    }
+    out
+}
+
+pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
+    let t0 = Instant::now();
+    let (main_db, extra): (PathBuf, Vec<PathBuf>) = match &args.db.db {
+        Some(db) => (db.clone(), dbs.to_vec()),
+        None => match dbs.split_first() {
+            Some((first, rest)) => (first.clone(), rest.to_vec()),
+            None => (PathBuf::from("cover_db"), Vec::new()),
+        },
+    };
+    let abs_db = report::rel2abs(&main_db)?;
+    if !main_db.is_dir() {
+        anyhow::bail!("Can't open database {abs_db}");
+    }
+    let outputdir = report::rel2abs(args.outputdir.as_deref().unwrap_or(Path::new(&abs_db)))?;
+    fs::create_dir_all(&outputdir).with_context(|| format!("creating {outputdir}"))?;
+    let coverage = report::parse_coverage(&args.coverage)?;
+    let mut reports: Vec<String> = args.report.iter().map(|r| r.to_lowercase()).collect();
+    if args.json && !reports.iter().any(|r| r == "json") {
+        reports.push("json".into());
+    }
+
+    let mut lo = LoadOptions::new(&main_db);
+    lo.base = args.db.base.clone();
+    lo.extra = extra;
+    lo.prefer_lib = args.prefer_lib;
+    let (cover, diag) = db::load(&lo)?;
+    let t_load = t0.elapsed();
+
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if !args.silent {
+        writeln!(out, "Reading database from {abs_db}")?;
+        for line in &diag.stdout {
+            out.write_all(&report::perl_print_bytes(line))?;
+            out.write_all(b"\n")?;
+        }
+    }
+    if args.verbose {
+        for w in &diag.warnings {
+            eprintln!("{w}");
+        }
+    }
+    if args.no_summary && reports.is_empty() {
+        return Ok(());
+    }
+    if !args.silent {
+        out.write_all(b"\n\n")?;
+    }
+
+    // `-coverage` empty means everything collected.
+    let show: Vec<String> = if coverage.is_empty() {
+        cover.collected.iter().cloned().collect()
+    } else {
+        coverage
+    };
+    let filter = report::files::FileFilter {
+        select: args.select.clone(),
+        ignore: args.ignore.clone(),
+        select_re: args.select_re.clone(),
+        ignore_re: args.ignore_re.clone(),
+    };
+    let files = filter.files(&cover, &args.db.base)?;
+
+    if !args.no_summary {
+        let table = report::text_summary(
+            &cover,
+            &report::TableOptions {
+                coverage: &show,
+                files: &files,
+                ignore_covered_err: args.ignore_covered_err,
+                pod: args.pod,
+                width: args.width,
+            },
+        );
+        out.write_all(&report::perl_print_bytes(&table))?;
+    }
+    for r in &reports {
+        match r.as_str() {
+            "json" => {
+                let path = format!("{outputdir}/cover.json");
+                writeln!(out, "JSON sent to {path}")?;
+                fs::write(
+                    &path,
+                    report::json(&cover, args.ignore_covered_err, args.pod),
+                )
+                .with_context(|| format!("writing {path}"))?;
+            }
+            "text" => {
+                let text = report::text::report(
+                    &cover,
+                    &report::text::TextOptions {
+                        files: &files,
+                        show: &show,
+                        ignore_covered_err: args.ignore_covered_err,
+                        base: &args.db.base,
+                    },
+                );
+                out.write_all(&text)?;
+            }
+            "sonargeneric" => {
+                // Devel::Cover::Report::SonarGeneric always writes
+                // cover_db/sonar_generic.xml under the current directory,
+                // whatever the database or -outputdir; nacre does the same
+                // unless --outputdir is given.
+                let pad = report::sonar::Padding::from_show(&show);
+                let (xml, left_out) = report::sonar::generic(&cover, &files, pad);
+                for f in &left_out {
+                    // where Devel::Cover::Report::SonarGeneric dies with
+                    // `Can't call method "items" on an undefined value`
+                    // (printed as Perl would: file names hold bytes)
+                    let msg =
+                        format!("nacre: sonar_generic.xml: left out {f}: no statement data\n");
+                    let _ = std::io::Write::write_all(
+                        &mut std::io::stderr(),
+                        &report::perl_print_bytes(&msg),
+                    );
+                }
+                let path = match &args.outputdir {
+                    Some(_) => PathBuf::from(&outputdir).join("sonar_generic.xml"),
+                    None => {
+                        fs::create_dir_all("cover_db").context("creating cover_db")?;
+                        PathBuf::from("cover_db/sonar_generic.xml")
+                    }
+                };
+                fs::write(&path, xml).with_context(|| format!("writing {}", path.display()))?;
+            }
+            "sonarsummary" => {
+                let pad = report::sonar::Padding::from_show(&show);
+                let wanted: Vec<String> = show
+                    .iter()
+                    .filter(|c| cover.collected.contains(*c))
+                    .cloned()
+                    .collect();
+                let dc = nacre::cover::summary::calculate(
+                    &cover,
+                    &nacre::cover::summary::SummaryOptions {
+                        criteria: wanted,
+                        files: Some(files.clone()),
+                        ignore_covered_err: args.ignore_covered_err,
+                        pod: args.pod,
+                    },
+                );
+                let dc_total = |f: &str| {
+                    dc.get(f)
+                        .and_then(|c| c.get("total"))
+                        .and_then(|c| c.percentage)
+                        .map(|p| p.as_f64())
+                };
+                let table = report::sonar::summary(&cover, &files, pad, dc_total);
+                out.write_all(&report::perl_print_bytes(&table))?;
+            }
+            other => anyhow::bail!("unknown report {other}"),
+        }
+    }
+    out.flush()?;
+    if args.verbose {
+        eprintln!(
+            "nacre: read {} runs, {} files in {:.3}s (total {:.3}s)",
+            diag.runs_read,
+            cover.files.len(),
+            t_load.as_secs_f64(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
+}
+
+fn do_merge(args: &MergeArgs) -> Result<()> {
+    let t0 = Instant::now();
+    let stats = nacre::cover::merge::merge_runs(&args.db.path(), args.dry_run)?;
+    for f in &stats.changed_files {
+        println!("Devel::Cover: Deleting old coverage for changed file {f}");
+    }
+    println!(
+        "{} {} runs into {} in {:.3}s",
+        if args.dry_run {
+            "Would merge"
+        } else {
+            "Merged"
+        },
+        stats.runs_merged,
+        args.db.path().join(nacre::cover::run::DB_FILE).display(),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+/// nacre's Perl modules in a temporary directory, removed on drop.
+pub struct PerlLib(pub PathBuf);
+
+impl PerlLib {
+    pub fn new() -> Result<Self> {
+        let d = std::env::temp_dir().join(format!("nacre-lib-{}", std::process::id()));
+        test_runner::write_perl_lib(&d)?;
+        // the real path, as Devel::Cover will record it (/var -> /private/var)
+        Ok(PerlLib(fs::canonicalize(&d).unwrap_or(d)))
+    }
+}
+
+impl Drop for PerlLib {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The test files `run` selects, in order.
+pub fn select_tests(run: &RunArgs) -> Result<Vec<PathBuf>> {
+    let mut tests = match &run.test_list {
+        Some(list) => fs::read_to_string(list)
+            .with_context(|| format!("reading {}", list.display()))?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(PathBuf::from)
+            .collect(),
+        None => {
+            let roots = if run.tests.is_empty() {
+                vec![PathBuf::from("t")]
+            } else {
+                run.tests.clone()
+            };
+            test_runner::discover(&roots)?
+        }
+    };
+    let skip = run
+        .skip
+        .iter()
+        .map(|p| test_runner::Pattern::new(p))
+        .collect::<Result<Vec<_>>>()?;
+    tests.retain(|t| !skip.iter().any(|p| p.matches(t)));
+    Ok(tests)
+}
+
+/// Runner options from the command line (coverage off; callers set it).
+pub fn test_options(run: &RunArgs, tests: Vec<PathBuf>, lib: &PerlLib) -> Result<TestOptions> {
+    // Absolute, as prove and Devel::Cover make them: a test that chdirs still
+    // finds its modules, and macOS's system perl refuses to load XS from a
+    // relative path.
+    let cwd = std::env::current_dir()?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if run.lib {
+        dirs.push("lib".into());
+    }
+    if run.blib {
+        dirs.push("blib/lib".into());
+        dirs.push("blib/arch".into());
+    }
+    dirs.extend(run.include.iter().cloned());
+    let switches: Vec<String> = dirs
+        .iter()
+        .map(|d| format!("-I{}", cwd.join(d).display()))
+        .collect();
+    let mut isolation = test_runner::Isolation::default();
+    for p in &run.alone {
+        isolation.alone.push(test_runner::Pattern::new(p)?);
+    }
+    for p in &run.serial {
+        isolation.serial.push(test_runner::Pattern::new(p)?);
+    }
+    if let Some(f) = &run.isolation {
+        isolation.read_file(f)?;
+    }
+    Ok(TestOptions {
+        tests,
+        jobs: run.jobs,
+        perl: run.perl.clone().into(),
+        switches,
+        cover_db: None,
+        cover_options: run.cover_options.iter().map(|s| s.to_string()).collect(),
+        nacre_lib: Some(lib.0.clone()),
+        accel: false,
+        check: None,
+        batch: run.batch,
+        isolation,
+        runner: run.runner.clone(),
+        tmpdir_per_job: run.tmpdir_per_job,
+        timeout: run.timeout.map(std::time::Duration::from_secs_f64),
+        retry_alone: !run.no_retry,
+        mux_hook: run.mux_hook.clone(),
+        dir: std::env::current_dir()?,
+    })
+}
+
+/// Per-test results and run statistics as JSON.
+pub fn results_json(
+    results: &[test_runner::TestResult],
+    stats: &test_runner::RunStats,
+) -> serde_json::Value {
+    serde_json::json!({
+        "stats": {
+            "wall_seconds": stats.wall.as_secs_f64(),
+            "cpu_user_seconds": stats.user,
+            "cpu_sys_seconds": stats.sys,
+            "max_rss_bytes": stats.max_rss,
+            "processes": stats.processes,
+            "jobs": stats.jobs,
+            "retried_alone": stats.retried,
+        },
+        "tests": results.iter().map(|r| serde_json::json!({
+            "test": r.test.display().to_string(),
+            "ok": r.ok(),
+            "job": r.job,
+            "exit": r.exit,
+            "planned": r.planned,
+            "passed": r.passed,
+            "failed": r.failed,
+            "timed_out": r.timed_out,
+            "batch_failed": r.batch_failed,
+            "seconds": r.duration.as_secs_f64(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Tests that failed in a batch and passed on their own.
+pub fn batch_sensitive(results: &[test_runner::TestResult]) -> Vec<&test_runner::TestResult> {
+    results
+        .iter()
+        .filter(|r| r.batch_failed && r.ok())
+        .collect()
+}
+
+/// An --isolation file putting these tests in processes of their own.
+pub fn isolation_file(tests: &[&test_runner::TestResult]) -> String {
+    let mut s = String::from(
+        "# Tests that failed in a batch and passed on their own (nacre test --batch).\n\
+         # Use with --isolation FILE.\n",
+    );
+    for r in tests {
+        s.push_str(&format!("alone {}\n", r.test.display()));
+    }
+    s
+}
+
+pub fn fmt_bytes(b: u64) -> String {
+    format!("{:.0} MB", b as f64 / 1e6)
+}
+
+fn do_test(args: &TestArgs) -> Result<ExitCode> {
+    let tests = select_tests(&args.run)?;
+    let db = std::env::current_dir()?.join(args.report.db.path());
+    if !args.no_cover && !args.keep_db && db.exists() {
+        fs::remove_dir_all(&db).with_context(|| format!("removing old {}", db.display()))?;
+    }
+    let lib = PerlLib::new()?;
+    let mut topts = test_options(&args.run, tests.clone(), &lib)?;
+    if !args.no_cover {
+        topts.cover_db = Some(db.clone());
+        topts.accel = !args.no_accel;
+        if args.check_accel {
+            fs::create_dir_all(&db)?;
+            topts.check = Some(test_runner::CheckOptions {
+                addon: "Devel::Nacre::Accel".into(),
+                log: db.join("forkcheck.log"),
+            });
+        }
+    }
+
+    let width = tests
+        .iter()
+        .map(|t| t.display().to_string().len())
+        .max()
+        .unwrap_or(0)
+        .min(70);
+    let (results, stats) = test_runner::run(&topts, |r| {
+        let status = if r.ok() && r.batch_failed {
+            "ok (failed in a batch, passed on its own)".to_string()
+        } else if r.ok() {
+            "ok".to_string()
+        } else if r.timed_out {
+            "FAILED (timeout)".to_string()
+        } else {
+            format!("FAILED (exit {:?}, {} failed)", r.exit, r.failed)
+        };
+        println!(
+            "{:<width$} .. {} {:>6.2}s",
+            r.test.display(),
+            status,
+            r.duration.as_secs_f64(),
+            width = width
+        );
+        if !r.ok() && args.report.verbose {
+            println!("{}", r.output);
+        }
+        if r.batch_failed && args.report.verbose {
+            println!("# its output in the batch:\n{}", r.batch_output);
+        }
+    });
+    let failed: Vec<_> = results.iter().filter(|r| !r.ok()).collect();
+    let opaque = results.iter().filter(|r| r.opaque).count();
+    println!(
+        "{} test files, {} {}failed; {} processes; {:.2}s wall, {:.2}s CPU, peak RSS {}",
+        tests.len(),
+        failed.len(),
+        if opaque > 0 {
+            "results (batches or files) "
+        } else {
+            ""
+        },
+        stats.processes,
+        stats.wall.as_secs_f64(),
+        stats.cpu(),
+        fmt_bytes(stats.max_rss)
+    );
+    for f in &failed {
+        println!("  failed: {}", f.test.display());
+    }
+    let sensitive = batch_sensitive(&results);
+    if !sensitive.is_empty() {
+        println!(
+            "{} tests failed in a batch but passed on their own (batch-sensitive){}",
+            sensitive.len(),
+            if args.run.write_isolation.is_some() {
+                ""
+            } else {
+                "; --write-isolation FILE lists them for --isolation"
+            }
+        );
+        for r in &sensitive {
+            println!("  batch-sensitive: {}", r.test.display());
+        }
+    }
+    if let Some(path) = &args.run.write_isolation {
+        fs::write(path, isolation_file(&sensitive))
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    if let Some(path) = &args.results {
+        fs::write(
+            path,
+            serde_json::to_string_pretty(&results_json(&results, &stats))?,
+        )
+        .with_context(|| format!("writing {}", path.display()))?;
+    }
+    if let Some(c) = &topts.check {
+        let log = fs::read_to_string(&c.log).unwrap_or_default();
+        let same = log.lines().filter(|l| l.starts_with("same ")).count();
+        let diff: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("DIFFERENT "))
+            .collect();
+        println!(
+            "accelerator check: {} of {} processes identical{}",
+            same,
+            same + diff.len(),
+            if diff.is_empty() { "" } else { "; DIFFERENT:" }
+        );
+        for d in diff {
+            println!("  {d}");
+        }
+    }
+
+    if !args.no_cover {
+        let mut rargs = args.report.clone();
+        rargs.db.db = Some(db);
+        do_report(&rargs, &[])?;
+    }
+    Ok(if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }

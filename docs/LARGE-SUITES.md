@@ -1,0 +1,246 @@
+# Running nacre on a large suite
+
+This is the guide for measuring nacre on a suite of thousands of test files
+(10,000+): batched runs, tests that interfere with each other, your own
+multiplexer, and what to send back.
+
+## The comparison run
+
+From the project's top directory (where you would run `prove`):
+
+```
+nacre compare -l -j 16 --batch 50 --timeout 600 \
+    --isolation isolation.txt --out /tmp/nacre-compare
+```
+
+It runs four steps (`--steps` picks a subset, in order):
+
+| step | what it does | what it costs |
+|---|---|---|
+| `plain` | the suite under Devel::Cover | one coverage run |
+| `accel` | the suite under Devel::Cover with nacre's accelerator (Devel::Nacre::Accel) | one coverage run |
+| `check` | the suite again; at exit every process forks and writes its coverage both with and without the accelerator into scratch databases, and compares them (run data, every structure file, digests) | about one coverage run plus two extra end-of-run walks per process |
+| `report` | `cover` and `nacre cover` on the `plain` database: their times, and whether cover.json, the summary table and sonar_generic.xml are identical | one `cover` run |
+
+So the whole run is roughly three times your suite under coverage, plus a
+`cover`. For timings only, use `--steps plain,accel`. For exactness only,
+use `--steps check`.
+
+Each step uses the same batches, isolation and parallelism, so the steps
+are compared like for like.
+
+### Output
+
+In `--out`:
+
+* `report.md`: numbers only (times, CPU, memory, counts, verdicts). No file
+  or test names. **This is the file to send back.**
+* `report.json`: the same numbers, machine-readable.
+* `details.txt`: names of failing, batch-sensitive and flaky tests, and of
+  processes where the check found a difference. Stays with you.
+* `<step>/db`: the coverage database. `<step>/results.json` holds per-test
+  results and timings. Also `<step>/failures.txt` (test output),
+  `<step>/batch-sensitive.isolation`, and `check/forkcheck.log`. All of
+  these contain names; they stay with you.
+* `report/`: the `cover` and `nacre cover` outputs being compared, and
+  `sonar-summary.txt`.
+
+`nacre compare` exits 1 if the check or the report step found a difference.
+
+## Batching: `--batch N`
+
+Devel::Cover does most of its work when a process exits: it walks every sub
+that was loaded, every time. In a large application that walk dominates,
+and running many test files in one process pays for it once per batch.
+
+`--batch N` runs up to N test files in each perl process. With no
+`--runner`, nacre's multiplexer (Devel::Nacre::Mux) runs them one after
+another.
+
+N is an upper limit. nacre makes batches smaller when there are too few
+tests to keep `-j` processes busy: it aims for at least two batches per
+process slot, so a long batch at the end doesn't run alone. With 10,000
+tests, `-j 16` and `--batch 50` nothing changes (200 batches); with 71
+tests and `-j 15` a `--batch 20` becomes batches of 3. The summary line and
+`report.md` give the size used.
+
+What it saves, on five CPAN suites under Devel::Cover (`nacre compare
+--steps plain,accel -j 15`; 16-core Apple M4 Max; wall seconds / CPU
+seconds):
+
+| suite | tests | one process per test | + accelerator | `--batch 20` | `--batch 20` + accelerator |
+|---|---|---|---|---|---|
+| Type-Tiny | 375 | 15.5 / 218 | 15.4 / 219 | 5.5 / 49 | 5.3 / 47 |
+| Template-Toolkit | 160 | 22.2 / 303 | 12.3 / 162 | 10.9 / 71 | 9.2 / 38 |
+| Mojolicious | 109 | 12.0 / 150 | 12.0 / 150 | 10.7 / 64 | 10.7 / 63 |
+| PPI | 71 | 11.6 / 108 | 11.6 / 110 | 12.8 / 71 | 12.9 / 71 |
+| Moo | 71 | 1.5 / 20 | 1.5 / 20 | 1.0 / 10 | 1.0 / 10 |
+
+These suites are too small to keep 15 processes busy, so their wall time
+is set by their slowest test file (PPI's takes 10–12 s, Mojolicious's
+8–10 s). On a suite that keeps every core busy for its whole run, wall
+time follows the CPU column.
+
+Between tests the multiplexer puts back what it can:
+
+* each file runs in package `main`, as it would on its own;
+* what a test added to `main::` is deleted afterwards. So are packages it
+  brought into being (`package Foo;` in the test, or a class a class
+  builder made for it). So are the names Moo, Role::Tiny,
+  Class::Method::Modifiers, Class::MOP and any other module's global hashes
+  recorded for those packages. A package nested in one of the test's (a
+  test's `package Types` and the module Types::Standard) stays;
+* the test's END blocks run when it finishes;
+* `exit`, `die` and `POSIX::_exit` end the test, not the batch, including
+  an `exit` during compilation (`use Test::More skip_all => ...`);
+* `%ENV`, `%SIG`, `@INC`, `@ARGV`, `$0`, the working directory, umask, the
+  standard handles (untied, if the test tied them), pending alarms and the
+  usual punctuation variables are restored, and `DATA` is closed;
+* Test::Builder/Test2 state is reset, FindBin recomputed, and `DATA` after
+  `__END__` provided;
+* process-wide state of some frameworks is reset: for Mojolicious,
+  Test::Mojo's default app, the shared Mojo::IOLoop and the `__DATA__`
+  template cache; for Type::Tiny, the type registry of `main`; for
+  Template::Test, its plan and held-back results (printed at the end of
+  the test, as its END block would at the end of a process);
+* File::Spec is loaded before the first test, as Devel::Cover does, so a
+  test that loads it pretending to be on Windows can't change it for the
+  rest of the batch;
+* taint-mode tests (`#!perl -T`) get a process of their own.
+
+**Your application's own state: `--mux-hook MODULE`.** If your code keeps
+things per process (a database handle, a config singleton, a cache), give
+nacre a module of your own that resets them:
+
+```perl
+package MyApp::NacreHook;          # found through -I / -l like any module
+sub before_test { my ($class, $file) = @_; ... }
+sub after_test  { my ($class, $file) = @_; MyApp::DB->disconnect_all; ... }
+1;
+```
+
+```
+nacre compare --batch 50 --mux-hook MyApp::NacreHook ...
+```
+
+Both methods are optional. They run in the batch's process, around each
+test; an exception is printed and otherwise ignored.
+
+It cannot undo these:
+* modules loaded by one test are loaded for the next;
+* changes to packages that existed before the test (monkey-patching,
+  caches, package variables of loaded modules). For instance, a Type-Tiny
+  test removes the `Str` type from Types::Standard on purpose, and seven
+  tests run after it in the same process fail;
+* objects that outlive the test;
+* `eval { exit }`.
+
+Tests that check that something is *not* loaded fail in any shared process.
+
+**Retry.** A test that fails inside a batch is run again in a process of its
+own, and that result is the one that counts. If it passes alone it is
+reported as *batch-sensitive*. `--write-isolation FILE` (or
+`batch-sensitive.isolation` from `nacre compare`) lists those tests as
+`alone` lines, ready for `--isolation`. `--no-retry` turns retrying off.
+
+On the CPAN suites in the corpus, under coverage, `--batch 20 -j 15`
+(batches shrunk to 3–13 tests, see above):
+
+| suite | tests | batch-sensitive | all that pass alone pass after retry |
+|---|---|---|---|
+| Moo | 71 | 2 | yes |
+| Mojolicious | 109 | 2 | yes |
+| PPI | 71 | 1 | yes |
+| Template-Toolkit | 160 | 1–2 | yes |
+| Type-Tiny | 375 | 13 (7 with its one destructive test `--alone`) | yes |
+
+Which tests show up depends on what else is in their batch, so the list
+changes with `--batch`, `-j` and the isolation file. Retrying costs a
+process per failing test; a long list is the cue to add `alone` lines
+(or a `--mux-hook`).
+
+It works the other way too: a test can pass in a batch and fail on its
+own, because it relies on something an earlier test did (Template-Toolkit's
+compile1–5.t reuse each other's compiled templates; run unbatched in
+parallel, they race). nacre doesn't look for those; an unbatched run now
+and then shows them.
+
+### Effects on coverage
+
+Batching changes what Devel::Cover sees, the same way for every step:
+
+* code that runs once per process (lazy loading, caches, singletons) runs
+  once per batch, so counts are lower, and code that only runs when
+  something isn't loaded yet may not run at all;
+* Devel::Cover never measures the file-scope statements of files loaded
+  with `do` or `require`, and a batch loads each test file that way. So
+  the test files' own top-level lines go unmeasured. The code under test
+  is unaffected, but leave `t/` out of the report
+  (`--cover-options +ignore,^t/`);
+* structure is per process. Subs that only exist in some processes
+  (generated at run time) are found where they exist, so totals can differ
+  slightly from an unbatched run.
+
+## Your own multiplexer: `--runner`
+
+If you already batch your tests, keep doing it:
+
+```
+nacre compare --batch 50 --runner 'perl $NACRE_PERL_SWITCHES bin/my-mux "$@"' ...
+```
+
+For each batch nacre runs `sh -c CMD nacre-batch FILE...`, in the
+project's top directory, with:
+
+* `$NACRE_PERL_SWITCHES` (also in `$HARNESS_PERL_SWITCHES`): the perl
+  switches for the step: `-I...`, `-MDevel::Cover=-db,...`, and the
+  accelerator's or the check's `-I/-M` switches. Put them on the command
+  line of every perl that runs tests, since that is where coverage is
+  collected. A runner built on TAP::Harness or prove picks up
+  `$HARNESS_PERL_SWITCHES` by itself.
+* `$NACRE_PERL`: the perl to use (`--perl`).
+* `$NACRE_JOB`, `$HARNESS_ACTIVE`, `$DEVEL_COVER_DB_FORMAT=JSON`, and
+  `$TMPDIR` with `--tmpdir-per-job`.
+
+The runner's exit status is the batch's result. A batch that fails has its
+tests rerun one at a time through the runner, for per-test results. Your
+isolation rules still apply: `--alone`/`--serial` tests are handed to the
+runner one per invocation. `--timeout` counts per batch with a runner.
+
+## Isolation
+
+```
+--alone PATTERN      own process, in parallel with the rest
+--serial PATTERN     own process, run last, one at a time, nothing else running
+--isolation FILE     a file of such lines
+```
+
+```
+# isolation.txt
+alone  t/db/**                  # ** matches across directories
+alone  t/legacy/*_slow.t        # * and ? stay within one
+serial t/integration/*.t        # e.g. tests that bind fixed ports
+alone  re:^t/(web|api)/.*_ws\.t$
+```
+
+Patterns match test paths as given, with or without a leading `./`.
+
+## Other options
+
+| option | |
+|---|---|
+| `--timeout SECS` | stop a test that runs longer: SIGTERM to its process group, SIGKILL a minute later. In a batch the clock restarts with each test. The batch exits through its END blocks, so the tests that finished keep their coverage, and the test that hung (and the ones not started) are rerun on their own |
+| `--test-list FILE` | the tests to run, one per line, instead of searching `t/` |
+| `--skip PATTERN` | leave tests out (repeatable) |
+| `--tmpdir-per-job` | an empty `TMPDIR` per process, removed afterwards |
+| `--mux-hook MODULE` | your `before_test`/`after_test` reset hooks (see Batching) |
+| `--no-retry` | don't rerun tests that fail in a batch |
+| `--write-isolation FILE` | (`nacre test`) write the batch-sensitive tests as `alone` lines |
+| `-j N` | processes at a time (default: CPUs) |
+| `-l`, `-b`, `-I DIR` | as for prove (passed to perl as absolute paths) |
+| `--cover-options OPTS` | more Devel::Cover options, e.g. `+ignore,^t/` |
+| `--results FILE` | (`nacre test`) per-test results and timings as JSON |
+
+`nacre test` takes the same options for an ordinary coverage run (with the
+accelerator; `--no-accel` without). `nacre test --check-accel` runs the
+exactness check alone.

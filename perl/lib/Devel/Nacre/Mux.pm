@@ -1,0 +1,564 @@
+package Devel::Nacre::Mux;
+
+# Run several test files one after another in ONE perl process, so that
+# per-process costs (starting perl, loading the code under test and, under
+# Devel::Cover, its end-of-process walk over every loaded sub) are paid once
+# per batch instead of once per test file.
+#
+#   perl [-MDevel::Cover=...] -MDevel::Nacre::Mux \
+#     -e 'Devel::Nacre::Mux::main()' t/a.t t/b.t ...
+#
+# `nacre test --batch N` builds these command lines. Each test's output
+# (stdout and stderr, merged) is framed by marker lines on stdout:
+#
+#   # nacre-mux TOKEN begin INDEX
+#   # nacre-mux TOKEN end INDEX EXIT SECONDS
+#
+# TOKEN comes from $NACRE_MUX_TOKEN, so test output can't fake a marker.
+# EXIT is what the test file would have exited with on its own as far as
+# the batch can tell: the argument of exit(), 255 if it died, else 0 (TAP
+# tells the rest: plan, failures). On SIGTERM (nacre's --timeout, which
+# counts per test) the batch exits through its END blocks, so Devel::Cover
+# still writes the coverage of the tests that ran.
+#
+# Isolation between the tests of one batch is best effort:
+#   * each file runs in package main, as it would on its own (tests say
+#     `::is(...)` and `main->can(...)`); afterwards, what it added to main::
+#     (subs, imports, package variables) is deleted again, and so are the
+#     packages it declared (`package Foo;`) that didn't exist before it ran,
+#     together with what Moo, Role::Tiny, Class::Method::Modifiers and
+#     Class::MOP recorded about them, and their %INC entries (a deleted
+#     package's nested packages stay when they aren't the test's: a test's
+#     `package Types` leaves Types::Standard alone);
+#   * END blocks the file defines run when it finishes, not at the end of
+#     the batch;
+#   * exit() is caught (CORE::GLOBAL::exit is installed before any test is
+#     compiled), and so are die and POSIX::_exit (which, unlike in a process
+#     of its own, lets Devel::Cover record what the test ran);
+#   * @INC, %ENV, %SIG, $0, @ARGV, the working directory, umask, $/, $\, $,,
+#     $", $;, $^W, pending alarms, STDIN/STDOUT/STDERR (untied, if the test
+#     tied them) and the selected handle are put back after each test, and
+#     DATA is closed (perl would otherwise carry its $. over);
+#   * Test::Builder / Test2 state is reset before each test, FindBin is
+#     recomputed, and DATA after __END__ is opened (a file run with `do`
+#     only gets DATA from __DATA__);
+#   * a forked child that returns from the test file exits, as it would
+#     have on its own, instead of running the rest of the batch;
+#   * Mojolicious's process-wide state is reset: Test::Mojo's default app
+#     (the first Mojolicious::Lite app), the shared Mojo::IOLoop, and
+#     Mojo::Loader's cache of __DATA__ templates; so is Type::Tiny's type
+#     registry for main (types a test declared there); and so is
+#     Template::Test's (its held-back results are printed at the end of the
+#     test, as its END block would);
+#   * File::Spec is loaded before the first test, as under Devel::Cover;
+#   * $NACRE_MUX_HOOK (nacre's --mux-hook) names a module of the suite's
+#     own whose before_test(FILE) and after_test(FILE) class methods run
+#     around each test, to reset the application's own singletons.
+# What can't be undone: modules stay loaded (that is the point), changes a
+# test makes to packages that existed before it ran (monkey-patching,
+# package variables, caches) stay, and an `eval` around exit() catches the
+# exit. Tests that need a process of their own go in nacre's --alone or
+# --serial lists; `nacre test --batch N` reruns a test that fails in a batch
+# on its own, and reports the ones that pass that way.
+#
+# Devel::Cover never measures the file-scope code of a file loaded with
+# `do` or `require` (only subs and BEGIN/END blocks), so in a batch the
+# top-level statements of the test files themselves go unrecorded; code
+# under test is unaffected.
+#
+# Not covered by Devel::Cover: it is loaded from a directory added after
+# Devel::Cover started, and the driver runs as -e.
+BEGIN {
+  require Cwd;
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
+
+use strict;
+use warnings;
+
+our $VERSION = "0.01";
+
+our $Pid     = $$;
+our $Running = 0;
+# exit code of the last exit()/_exit() turned into an exception: when that
+# happens during compilation (`use Test::More skip_all => ...`), perl
+# hands back "BEGIN failed" text instead of the object
+our $LastExit;
+our $File;
+
+{
+  package Devel::Nacre::Mux::Exit;
+  sub code { $_[0]{code} }
+}
+
+BEGIN {
+  # Installed before any test (or Test::Builder) is compiled, so their
+  # exit() calls come here.
+  no warnings "once";
+  *CORE::GLOBAL::exit = sub (;$) {
+    my $code = @_ ? $_[0] : 0;
+    $code = defined $code ? int($code) : 0;
+    CORE::exit($code) if !$Running || $$ != $Pid;
+    local $SIG{__DIE__};
+    $LastExit = $code;
+    die bless { code => $code }, "Devel::Nacre::Mux::Exit";
+  };
+  # POSIX::_exit in a test's own process (not a child it forked) would end
+  # the whole batch: make it end just the test, like exit() (END blocks
+  # still run once, at the end of the batch). Replaced before any test
+  # imports it.
+  require POSIX;
+  # loaded before any test, as Devel::Cover does: a test that loads it under
+  # `local $^O = "MSWin32"` would give every later test Windows paths
+  require File::Spec;
+  my $real = \&POSIX::_exit;
+  no warnings "redefine";
+  *POSIX::_exit = sub {
+    $real->(@_) if !$Running || $$ != $Pid;
+    local $SIG{__DIE__};
+    $LastExit = int($_[0] // 0);
+    die bless { code => $LastExit }, "Devel::Nacre::Mux::Exit";
+  };
+}
+
+my $Token = $ENV{NACRE_MUX_TOKEN} // "nacre";
+
+sub _source {
+  my ($file) = @_;
+  open my $fh, "<", $file or return "";
+  local $/;
+  my $s = <$fh>;
+  defined $s ? $s : "";
+}
+
+# A file run with `do` gets no DATA handle from __END__ (only from
+# __DATA__). Open one with what follows __END__, in the packages the test
+# is likely to read it from.
+sub _open_data {
+  my ($src) = @_;
+  return unless $src =~ /^__(END|DATA)__[ \t]*\r?$/m && $1 eq "END";
+  my $data = substr $src, $+[0];
+  $data =~ s/\A\r?\n//;
+  my %pkgs = map { $_ => 1 } "main", _declared($src);
+  no strict "refs";
+  for my $p (keys %pkgs) {
+    my $copy = $data;
+    close *{"${p}::DATA"} if defined fileno *{"${p}::DATA"};
+    open *{"${p}::DATA"}, "<", \$copy;
+  }
+}
+
+# Packages a test file declares (`package Foo;`, `package Foo {`).
+sub _declared {
+  my ($src) = @_;
+  my %seen;
+  grep { !$seen{$_}++ && $_ ne "main" } $src =~ /^\s*package\s+([A-Za-z_][\w:]*)/mg;
+}
+
+sub _stash_exists {
+  my ($pkg) = @_;
+  my $stash = \%main::;
+  for my $part (split /::/, $pkg) {
+    my $glob = $stash->{"${part}::"} or return 0;
+    $stash = *{$glob}{HASH} or return 0;
+  }
+  1
+}
+
+# Every package name in the symbol table.
+sub _all_packages {
+  my (@out, %seen);
+  my @todo = ([ "", \%main:: ]);
+  while (my $x = pop @todo) {
+    my ($name, $tab) = @$x;
+    for my $k (keys %$tab) {
+      next unless $k =~ /\A(.+)::\z/;
+      my $leaf = $1;
+      next if $name eq "" && $leaf eq "main";
+      my $glob = $tab->{$k};
+      next unless ref \$glob eq "GLOB";
+      my $sub = *{$glob}{HASH} or next;
+      next if $seen{ 0 + $sub }++;
+      my $full = $name eq "" ? $leaf : "${name}::$leaf";
+      push @out, $full;
+      push @todo, [ $full, $sub ];
+    }
+  }
+  @out
+}
+
+sub _has_subs {
+  my ($pkg) = @_;
+  return 0 unless _stash_exists($pkg);
+  no strict "refs";
+  my $tab = \%{"${pkg}::"};
+  for my $k (keys %$tab) {
+    next if $k =~ /::\z/;
+    my $g = $tab->{$k};
+    return 1 if ref \$g eq "GLOB" ? defined *{$g}{CODE} : 1;  # stub/constant
+  }
+  0
+}
+
+# Whether a package that came into being during a test belongs to the
+# test (and is deleted after it): 1 if one of its subs was compiled from a
+# file that isn't a loaded module (the test, or a file it ran with `do`);
+# 0 if a loaded module defines subs in it; otherwise (only imported or
+# generated subs, or none) whether a class builder made a class of it.
+sub _from_test_side {
+  my ($pkg, $modules) = @_;
+  (my $as_inc = "$pkg.pm") =~ s{::}{/}g;
+  # (Moo and others set $INC{"Foo.pm"} to the file that built class Foo)
+  return 0 if $INC{$as_inc} && $modules->{ $INC{$as_inc} };
+  no strict "refs";
+  my $tab = \%{"${pkg}::"};
+  require B;
+  my $module_sub = 0;
+  for my $k (keys %$tab) {
+    next if $k =~ /::\z/;
+    my $g = $tab->{$k};
+    next unless ref \$g eq "GLOB" && defined *{$g}{CODE};
+    my $cv = B::svref_2object(*{$g}{CODE});
+    my $f  = $cv->FILE;
+    next if !defined $f || $f eq "" || $f =~ /\A\(eval/;
+    if ($modules->{$f} || $f !~ /\.(?:t|pl|pm)\z/i) {
+      # XS (a .c file) counts as a module's
+      my $gv = $cv->GV;
+      $module_sub = 1 if $gv->can("STASH") && $gv->STASH->NAME eq $pkg;
+      next;
+    }
+    return 1 if -f $f;
+  }
+  return 0 if $module_sub;
+  no warnings "once";
+  return 1 if exists $Moo::MAKERS{$pkg} || exists $Role::Tiny::INFO{$pkg};
+  return 1 if defined &Class::MOP::get_metaclass_by_name
+    && Class::MOP::get_metaclass_by_name($pkg);
+  0
+}
+
+# Symbol::delete_package, without loading Symbol into every test process
+sub _delete_package {
+  my ($pkg) = @_;
+  my ($stem, $leaf) = $pkg =~ /^(?:(.*)::)?([^:]+)$/ or return;
+  $stem = "main" unless defined $stem && length $stem;
+  no strict "refs";
+  my $stem_tab = *{"${stem}::"}{HASH} or return;
+  my $glob     = $stem_tab->{"${leaf}::"} or return;
+  my $tab      = *{$glob}{HASH} or return;
+  my @own = grep !/::\z/, keys %$tab;
+  undef *{"${pkg}::$_"} for @own;
+  delete @$tab{@own};
+  # A stash holds its nested packages too: a test's "package Types" must not
+  # take Types::Standard with it.  Packages are deleted deepest first, so any
+  # nested stash still here belongs to a package that stays.
+  return if grep /::\z/, keys %$tab;
+  delete $stem_tab->{"${leaf}::"};
+}
+
+# Class builders remember classes by name (Moo's %MAKERS, Moo::Object's
+# %NO_BUILD, Role::Tiny's %INFO, Class::Method::Modifiers' cache, ...): a
+# test's class Foo must not look built already to the next test that
+# declares a Foo. Every global hash loses its keys naming deleted packages;
+# these also keep them one level down ($COMPOSED{role}{Foo}).
+my @TwoLevel = qw(
+  Moo::Role::COMPOSED Role::Tiny::COMPOSED Moo::Role::APPLIED_TO
+  Role::Tiny::APPLIED_TO
+);
+
+sub _forget_packages {
+  my (@pkgs) = @_;
+  return unless @pkgs;
+  my %gone = map { $_ => 1 } @pkgs;
+  no strict "refs";
+  for my $pkg (_all_packages()) {
+    next if $gone{$pkg} || $pkg eq "main";
+    my $tab = *{"${pkg}::"}{HASH} or next;
+    for my $k (keys %$tab) {
+      next if $k =~ /::\z/ || $k eq "INC" || $k eq "ENV" || $k eq "SIG";
+      my $g = $tab->{$k};
+      next unless ref \$g eq "GLOB";
+      my $h = *{$g}{HASH} or next;
+      next if tied %$h;
+      delete @$h{@pkgs};
+    }
+  }
+  for my $name (@TwoLevel) {
+    my ($pkg) = $name =~ /^(.*)::/;
+    next unless _stash_exists($pkg);
+    for my $v (values %{$name}) {
+      delete @$v{@pkgs} if ref $v eq "HASH";
+    }
+  }
+  if (defined &Class::MOP::remove_metaclass_by_name) {
+    Class::MOP::remove_metaclass_by_name($_) for @pkgs;
+  }
+  for my $k (keys %INC) {
+    (my $p = $k) =~ s{/}{::}g;
+    $p =~ s/\.pm\z//;
+    delete $INC{$k} if $gone{$p};
+  }
+}
+
+# main:: entries a test may add and that are deleted again after it
+sub _main_names {
+  grep { /\A[A-Za-z_]\w*\z/ && !/\A(?:STDIN|STDOUT|STDERR|ARGV|ARGVOUT|ENV|INC|SIG|DATA|_)\z/ }
+    keys %main::;
+}
+
+# END blocks compiled from the test file: run them now, not at the end of
+# the batch.
+sub _run_own_end_blocks {
+  my (@names) = @_;
+  require B;
+  my $av = B::end_av();
+  return unless $av->isa("B::AV");
+  my %mine = map { $_ => 1 } @names;
+  # PL_endav holds the CVs themselves, not references: pick them out
+  # through B, then take them out of the real array
+  my @cvs = $av->ARRAY;
+  my @idx = grep { $cvs[$_]->can("FILE") && $mine{ $cvs[$_]->FILE } } 0 .. $#cvs;
+  return unless @idx;
+  my @run  = map { $cvs[$_]->object_2svref } @idx;
+  my $real = $av->object_2svref;
+  splice @$real, $_, 1 for reverse @idx;
+  for my $cv (@run) {
+    eval { $cv->(); 1 } or do {
+      my $e = $@;
+      next if ref $e && ref $e eq "Devel::Nacre::Mux::Exit"
+        || !ref $e && $e =~ /^Devel::Nacre::Mux::Exit=HASH/;
+      print STDERR $e =~ /\n\z/ ? $e : "$e\n";
+    };
+  }
+}
+
+# A sub's own lexicals (`state` variables included), by name.
+sub _pad_vars {
+  my ($code) = @_;
+  require B;
+  my ($names, $values) = B::svref_2object($code)->PADLIST->ARRAY;
+  my @n = $names->ARRAY;
+  my @v = $values->ARRAY;
+  my %vars;
+  for my $i (0 .. $#n) {
+    next if B::class($n[$i]) eq "SPECIAL";
+    my $name = $n[$i]->can("PVX") ? $n[$i]->PVX : undef;
+    next unless defined $name && $name =~ /^[\$\@%]/;
+    $vars{$name} = $v[$i]->object_2svref;
+  }
+  \%vars
+}
+
+# Process-wide singletons of common frameworks that a test sets up for
+# itself on first use and that the next test must not inherit.
+sub _reset_frameworks {
+  my (@gone) = @_;
+  if ($INC{"Mojo/Loader.pm"} && defined &Mojo::Loader::_all) {
+    # data_section() caches each package's __DATA__ templates by package
+    # name in file lexicals: main's are the next test's too
+    my $v = eval { _pad_vars(\&Mojo::Loader::_all) } || {};
+    for my $h (grep { ref eq "HASH" } @$v{qw(%CACHE %BIN)}) {
+      delete @$h{ "main", @gone };
+    }
+  }
+  if ($INC{"Mojo/UserAgent/Server.pm"} && defined &Mojo::UserAgent::Server::app) {
+    # Mojolicious::Lite registers the first Lite app of the process as
+    # Test::Mojo's default (`state $singleton`), and only if none is set
+    my $v = eval { _pad_vars(\&Mojo::UserAgent::Server::app) } || {};
+    my $slot = $v->{'$singleton'};
+    $$slot = undef if ref $slot eq "SCALAR" || ref $slot eq "REF";
+  }
+  if ($INC{"Mojo/IOLoop.pm"} && Mojo::IOLoop->can("reset")) {
+    # servers, connections and timers a test left on the shared loop
+    eval { Mojo::IOLoop->reset; 1 };
+  }
+  if ($INC{"Type/Registry.pm"} && defined &Type::Registry::for_class) {
+    # Type::Tiny keeps one type registry per package in a file lexical:
+    # types a test declares in main would clash with the next test's
+    my $v = eval { _pad_vars(\&Type::Registry::for_class) } || {};
+    my $h = $v->{'%registries'};
+    delete @$h{ "main", @gone } if ref $h eq "HASH";
+  }
+  if ($INC{"Template/Test.pm"} && defined &Template::Test::ok) {
+    # Template::Test holds results back until a test declares its plan, and
+    # remembers in file lexicals that one did: the next test's results
+    # would come out before its plan. A test that never declares one relies
+    # on Template::Test's END block to print the plan and results: do now,
+    # for this test, what that block would do at the end of its process.
+    eval { Template::Test::flush(); 1 } if defined &Template::Test::flush;
+    my $v = eval { _pad_vars(\&Template::Test::ok) } || {};
+    ${ $v->{'$plan_declared'} } = 0 if ref $v->{'$plan_declared'} eq "SCALAR";
+    @{ $v->{'@results'} } = () if ref $v->{'@results'} eq "ARRAY";
+    no warnings "once";
+    ($Template::Test::EXTRA, $Template::Test::NO_FLUSH, $Template::Test::PRESERVE) = (0, 0, 0);
+  }
+}
+
+# --mux-hook: a module of the suite's own with before_test/after_test
+my $Hook = $ENV{NACRE_MUX_HOOK};
+
+sub _hook {
+  my ($when, $file) = @_;
+  return unless $Hook && $Hook->can($when);
+  eval { $Hook->$when($file); 1 } or print STDERR "Devel::Nacre::Mux: $Hook->$when: $@";
+}
+
+sub _reset_test_state {
+  if ($INC{"Test/Builder.pm"}) {
+    my $tb = Test::Builder->new;
+    if ($INC{"Test2/API.pm"}) {
+      # drop hubs left behind by a test that died inside a subtest
+      my $stack = Test2::API::test2_stack();
+      pop @$stack while ref $stack eq "Test2::API::Stack" && @$stack > 1;
+    }
+    $tb->reset;
+  } elsif ($INC{"Test2/API.pm"}) {
+    my $stack = Test2::API::test2_stack();
+    pop @$stack while ref $stack eq "Test2::API::Stack" && @$stack > 1;
+    my $hub = $stack->top;
+    $hub->reset_state if $hub->can("reset_state");
+  }
+}
+
+sub _run_one {
+  my ($i, $file, $saved) = @_;
+  my $src = _source($file);
+  my ($shebang) = $src =~ /\A#!([^\n]*)/;
+  my @declared    = grep !_has_subs($_), _declared($src);
+  my %main_before = map { $_ => 1 } _main_names();
+  my %pkgs_before = map { $_ => 1 } _all_packages();
+
+  local $0    = $file;
+  local @ARGV = ();
+  local %ENV  = %ENV;
+  # As prove does (PERL_USE_UNSAFE_INC): '.' last. It also lets `do`
+  # find "t/foo.t" under that very name.
+  local @INC = (@INC, ".");
+  local ($/, $\, $,, $", $;) = ("\n", undef, undef, " ", "\034");
+  local $^W = ($shebang && $shebang =~ /\s-\w*w/) ? 1 : $^W;
+  local ($@, $!, $_);
+  my %sig   = %SIG;
+  my $umask = umask;
+  my $cwd   = $saved->{cwd};
+
+  FindBin::again() if $INC{"FindBin.pm"} && defined &FindBin::again;
+  _reset_test_state();
+  _open_data($src);
+  _hook(before_test => $file);
+
+  my $exit = 0;
+  my $t0   = Time::HiRes::time();
+  {
+    local $Running = 1;
+    my $path = $file =~ m{^\.{0,2}/} || !grep({ -e "$_/$file" } grep { !ref } @INC[0 .. $#INC - 1])
+      ? $file
+      : "./$file";
+    no strict "refs";
+    local $Devel::Nacre::Mux::File = $path;
+    if (!-f $file || !-r _) {
+      # `do` would quietly return undef; perl itself exits 2
+      print STDERR qq{Can't open perl script "$file": } . (-e _ ? "Permission denied" : "No such file or directory") . "\n";
+      $exit = 2;
+    } else {
+    eval q{package main; do $Devel::Nacre::Mux::File; die $@ if $@; 1} or do {
+      my $e = $@;
+      if (ref $e && ref $e eq "Devel::Nacre::Mux::Exit") {
+        $exit = $e->code;
+      } elsif (!ref $e && $e =~ /^Devel::Nacre::Mux::Exit=HASH\(0x[0-9a-f]+\)/) {
+        $exit = $LastExit // 0;    # exit() in a BEGIN block
+      } else {
+        $exit = 255;
+        print STDERR $e =~ /\n\z/ ? $e : "$e\n";
+      }
+    };
+    }
+    _run_own_end_blocks($file, $path, "./$file") if $$ == $Pid;
+    if ($$ != $Pid) {
+      # a forked child came back out of the test file: on its own it would
+      # have exited here
+      CORE::exit($exit);
+    }
+  }
+  my $secs = Time::HiRes::time() - $t0;
+
+  _hook(after_test => $file);
+
+  # standard handles the test tied (to its own classes, deleted below), and
+  # DATA: perl keeps $. of a DATA handle it reuses, so the next test's
+  # messages would say "<DATA> chunk 3" where on its own they say "chunk 1"
+  for my $h (\*STDIN, \*STDOUT, \*STDERR) { untie *$h if tied *$h }
+  {
+    no strict "refs";
+    no warnings;
+    close *{"${_}::DATA"} for "main", @declared;
+  }
+
+  # what the test added
+  delete $main::{$_} for grep !$main_before{$_}, _main_names();
+  my %modules = map { $_ => 1 } grep { defined && !ref && /\.pm\z/ } values %INC;
+  my @new  = grep { !$pkgs_before{$_} } _all_packages();
+  my %gone = map { $_ => 1 } @declared, grep { _from_test_side($_, \%modules) } @new;
+  # classes composed from them (Role::Tiny's Foo__WITH__Role1__AND__Role2)
+  $gone{$_} = 1 for grep { /__WITH__/ && grep { $gone{$_} } split /__WITH__|__AND__/ } @new;
+  my @gone = sort { ($b =~ tr/:/:/) <=> ($a =~ tr/:/:/) || $a cmp $b } keys %gone;
+  _delete_package($_) for @gone;
+  _forget_packages(@gone);
+  _reset_frameworks(@gone);
+
+  alarm 0;
+  for my $k (keys %SIG) {
+    next if $k eq "__WARN__" || $k eq "__DIE__";
+    no warnings;
+    $SIG{$k} = $sig{$k} if ($SIG{$k} // "") ne ($sig{$k} // "");
+  }
+  $SIG{__WARN__} = $sig{__WARN__};
+  $SIG{__DIE__}  = $sig{__DIE__};
+  umask $umask;
+  chdir $cwd;
+  open STDIN,  "<&", $saved->{in};
+  open STDOUT, ">&", $saved->{out};
+  open STDERR, ">&", $saved->{out};
+  select STDOUT;
+  STDOUT->autoflush(1);
+  STDERR->autoflush(1);
+  ($exit, $secs)
+}
+
+sub main {
+  my @files = @ARGV;
+  require Time::HiRes;
+  require IO::Handle;
+  # stderr goes where stdout goes, so each test's output stays together
+  open STDERR, ">&", \*STDOUT or die "Devel::Nacre::Mux: dup stdout: $!";
+  STDOUT->autoflush(1);
+  STDERR->autoflush(1);
+  my %saved = (cwd => Cwd::getcwd());
+  open $saved{out}, ">&", \*STDOUT or die "Devel::Nacre::Mux: dup stdout: $!";
+  open $saved{in},  "<&", \*STDIN  or die "Devel::Nacre::Mux: dup stdin: $!";
+  $saved{out}->autoflush(1);
+  if ($Hook) {
+    (my $pm = "$Hook.pm") =~ s{::}{/}g;
+    require $pm;
+  }
+  # nacre's --timeout sends SIGTERM: leave through the END blocks, so that
+  # Devel::Cover still writes what the finished tests covered (put back
+  # after every test, like the rest of %SIG)
+  $SIG{TERM} = sub {
+    print { $saved{out} } "# nacre-mux $Token terminated\n";
+    CORE::exit(143);
+  };
+
+  for my $i (0 .. $#files) {
+    print { $saved{out} } "# nacre-mux $Token begin $i\n";
+    my ($exit, $secs) = _run_one($i, $files[$i], \%saved);
+    printf { $saved{out} } "# nacre-mux %s end %d %d %.6f\n", $Token, $i, $exit, $secs;
+  }
+  # the last test's state must not trigger Test::Builder's end-of-run checks
+  if ($INC{"Test/Builder.pm"}) {
+    _reset_test_state();
+    Test::Builder->new->no_ending(1);
+  }
+  $? = 0;
+}
+
+1

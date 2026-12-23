@@ -1,0 +1,2104 @@
+Run:          -e
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/00-load.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/autoload.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/chdir.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/conditions.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/die-midway.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/evals.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/exit-code.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/filtered.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/fork.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/fork.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/formats.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/generated.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:09 2026
+Finish:       Tue Dec 22 22:31:09 2026
+
+Run:          t/modern.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/odd-paths.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/overloaded.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/recursion.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/subprocess.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+Run:          t/uncoverable.t
+Perl version: 5.34.1
+OS:           darwin
+Start:        Tue Dec 22 22:31:10 2026
+Finish:       Tue Dec 22 22:31:10 2026
+
+lib/Nacre/Fixture/Autoload.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Autoload;
+2                                              
+3              2                    2      6   use strict;
+               2                           1   
+               2                          39   
+4              2                    2      3   use warnings;
+               2                           1   
+               2                         146   
+5                                              
+6                                              our $AUTOLOAD;
+7                                              our @destroyed;
+8                                              
+9              1                    1      1   sub new { my ($c, %a) = @_; bless {%a}, $c }
+               1                           2   
+10                                             
+11                                             sub AUTOLOAD {
+12             1                    1      1       my $self = shift;
+13             1                           0       my $name = $AUTOLOAD;
+14             1                           1       $name =~ s/.*:://;
+15    ***      1   * 50                    1       return if $name eq 'DESTROY';
+16    ***      1   * 50   * 33             3       die "no method $name" unless ref $self && exists $self->{$name};
+17             2                    2      7       no strict 'refs';
+               2                           7   
+               2                         371   
+18             1                    2      1       *{$AUTOLOAD} = sub { $_[0]{$name} };    # install for next time
+               1                           1   
+               2                           2   
+19             1                           1       unshift @_, $self;
+20             1                           1       goto &$AUTOLOAD;
+21                                             }
+22                                             
+23                                             sub DESTROY {
+24             1                    1     60       my ($self) = @_;
+25    ***      1          * 50             1       push @destroyed, $self->{id} // "?";
+26                                             }
+27                                             
+28                                             sub can {
+29             2                    2      2       my ($self, $m) = @_;
+30    ***      2          * 66     *0      6       return $self->SUPER::can($m) || (ref $self && exists $self->{$m} ? sub { $_[0]->$m } : undef);
+      ***     *0                           0   
+31                                             }
+32                                             
+33                                             sub dispatch {
+34             2                    2      2       my ($self, $how, @args) = @_;
+35                                                 my %table = (
+36             1                    1      1           upper => sub { uc shift },
+37    ***     *0                   *0      0           lower => sub { lc shift },
+38    ***     *0                   *0      0           rev   => sub { scalar reverse shift },
+39             2                           3       );
+40             2    100                    2       my $code = $table{$how} or return;
+41             1                           1       @_ = @args;
+42             1                           2       goto &$code;
+43                                             }
+44                                             
+45                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+15    ***     50      0      1   if $name eq "DESTROY"
+16    ***     50      0      1   unless ref $self and exists $self->{$name}
+40           100      1      1   unless my $code = $table{$how}
+
+
+Conditions
+----------
+
+and 3 conditions
+
+line  err      %     !l  l&&!r   l&&r   expr
+----- --- ------ ------ ------ ------   ----
+16    ***     33      0      0      1   ref $self and exists $self->{$name}
+
+or 2 conditions
+
+line  err      %      l     !l   expr
+----- --- ------ ------ ------   ----
+25    ***     50      1      0   $self->{'id'} // "?"
+
+or 3 conditions
+
+line  err      %      l  !l&&r !l&&!r   expr
+----- --- ------ ------ ------ ------   ----
+30    ***     66      1      0      1   $self->SUPER::can($m) || (ref $self && exists $self->{$m} ? sub {
+	$_[0]->$m;
+}
+ : undef)
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                        
+---------- ----- --------------------------------
+AUTOLOAD       1 lib/Nacre/Fixture/Autoload.pm:12
+BEGIN          2 lib/Nacre/Fixture/Autoload.pm:17
+BEGIN          2 lib/Nacre/Fixture/Autoload.pm:3 
+BEGIN          2 lib/Nacre/Fixture/Autoload.pm:4 
+DESTROY        1 lib/Nacre/Fixture/Autoload.pm:24
+__ANON__       2 lib/Nacre/Fixture/Autoload.pm:18
+__ANON__       1 lib/Nacre/Fixture/Autoload.pm:36
+can            2 lib/Nacre/Fixture/Autoload.pm:29
+dispatch       2 lib/Nacre/Fixture/Autoload.pm:34
+new            1 lib/Nacre/Fixture/Autoload.pm:9 
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                        
+---------- ----- --------------------------------
+__ANON__       0 lib/Nacre/Fixture/Autoload.pm:30
+__ANON__       0 lib/Nacre/Fixture/Autoload.pm:37
+__ANON__       0 lib/Nacre/Fixture/Autoload.pm:38
+
+
+lib/Nacre/Fixture/Chdir.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Chdir;
+2                                              
+3                                              # Loaded after the test chdir()s, via a relative path, so the file name
+4                                              # Devel::Cover records is relative to a different directory than the one
+5                                              # `cover` runs from.
+6                                              
+7              1                    1      1   use strict;
+               1                           1   
+               1                           6   
+8              1                    1      0   use warnings;
+               1                           1   
+               1                          21   
+9                                              
+10             1                    1      4   sub where { return "chdir'd" }
+11                                             
+12                                             1;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                     
+---------- ----- -----------------------------
+BEGIN          1 lib/Nacre/Fixture/Chdir.pm:7 
+BEGIN          1 lib/Nacre/Fixture/Chdir.pm:8 
+where          1 lib/Nacre/Fixture/Chdir.pm:10
+
+
+lib/Nacre/Fixture/Conditions.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Conditions;
+2                                              
+3                                              # Every logical operator and branch form Devel::Cover distinguishes, called
+4                                              # with only some inputs so coverage is deliberately partial.
+5                                              
+6              3                    3     15   use strict;
+               3                           2   
+               3                          18   
+7              3                    3      7   use warnings;
+               3                           2   
+               3                          37   
+8                                              
+9              3                    3      3   use constant DEBUG => 0;
+               3                           7   
+               3                         427   
+10                                             
+11                                             sub classify {
+12             5                    5    204       my ($n) = @_;
+13             5    100                   11       return "undef" unless defined $n;
+14    ***      4    100   * 66            14       if ($n < 0) {
+      ***          * 50   * 66                 
+      ***           100   * 66                 
+      ***          * 50                        
+15             1                           1           return "negative";
+16                                                 } elsif ($n == 0) {
+17    ***     *0                           0           return "zero";
+18                                                 } elsif ($n > 0 && $n < 10) {
+19             1                           1           return "small";
+20                                                 } elsif ($n >= 10 and $n < 100 or $n == 1000) {
+21             2                           3           return "medium-ish";
+22                                                 } else {
+23    ***     *0                           0           return "large";
+24                                                 }
+25                                             }
+26                                             
+27                                             sub defaults {
+28             2                    2      0       my (%args) = @_;
+29             2           100             2       my $name  = $args{name}  // "anon";
+30    ***      2          * 50             3       my $size  = $args{size}  || 1;
+31    ***      2          * 50             2       my $flag  = $args{flag}  && "yes";
+32             2           100             1       $args{count} ||= 0;
+33    ***      2          * 66             2       $args{count} &&= $args{count} + 1;
+34    ***      2          * 50             2       $args{tag}   //= "none";
+35             2                           2       print STDERR "debug\n" if DEBUG;
+36    ***      2          * 50             3       return join ",", $name, $size, ($flag // "no"), $args{count}, $args{tag};
+37                                             }
+38                                             
+39                                             sub xor_and_not {
+40             1                    1      1       my ($a, $b) = @_;
+41    ***      1   * 50   * 25             2       my $x = ($a xor $b) ? "one" : "both-or-neither";
+42    ***      1   * 50                    0       my $y = !$a ? "not-a" : "a";
+43    ***      1   * 50                    1       my $z = (not $b) ? "not-b" : "b";
+44             1                           1       return "$x/$y/$z";
+45                                             }
+46                                             
+47                                             sub ternary_chain {
+48             3                    3     95       my ($v) = @_;
+49    ***      3   * 50                    5       return $v eq "a" ? 1
+                    100                        
+      ***          * 50                        
+                    100                        
+50                                                      : $v eq "b" ? 2
+51                                                      : $v eq "c" ? 3
+52                                                      : $v =~ /^\d+$/ ? $v + 0
+53                                                      : -1;
+54                                             }
+55                                             
+56                                             sub loops {
+57             1                    1      0       my (@items) = @_;
+58             1                           1       my $total = 0;
+59             1                           1       OUTER: for my $i (@items) {
+60             3    100                    2           next OUTER if $i % 2;
+61             2                           1           for my $j (1 .. $i) {
+62    ***      6   * 50                    3               last OUTER if $j > 50;
+63             6    100                    3               next if $j == 3;
+64             5                           1               $total += $j;
+65                                                     }
+66                                                 }
+67             1                           1       my $k = 0;
+68             1                           1       $k++ while $k < 5;
+69             1                           1       $k-- until $k <= 2;
+70             1                           0       do { $k += 10 } until $k > 30;
+               3                           2   
+71    ***      1   * 50                    1       unless ($total) {
+72    ***     *0                           0           $total = -1;
+73                                                 } else {
+74             1                           0           $total *= 2;
+75                                                 }
+76             1                           1       return ($total, $k);
+77                                             }
+78                                             
+79                                             sub short_circuit_effects {
+80             1                    1      0       my ($list) = @_;
+81             1                           1       my @seen;
+82    ***      1   * 50                    2       @$list && push @seen, "nonempty";
+83    ***      1   * 50                    1       @$list || push @seen, "empty";
+84    ***      1   * 50                    0       (grep { $_ > 2 } @$list) and push @seen, "has-big";
+               2                           2   
+85    ***      1   * 50   * 50             2       my $first = (grep { defined && $_ > 0 } @$list)[0] // "none";
+               2                           3   
+86             1                           2       return (@seen, $first);
+87                                             }
+88                                             
+89                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+13           100      1      4   unless defined $n
+14           100      1      3   if ($n < 0) { }
+      ***     50      0      3   elsif ($n == 0) { }
+             100      1      2   elsif ($n > 0 and $n < 10) { }
+      ***     50      2      0   elsif ($n >= 10 and $n < 100 or $n == 1000) { }
+41    ***     50      1      0   ($a xor $b) ? :
+42    ***     50      0      1   !$a ? :
+43    ***     50      1      0   !$b ? :
+49    ***     50      1      0   $v =~ /^\d+$/ ? :
+             100      1      1   $v eq 'c' ? :
+      ***     50      0      2   $v eq 'b' ? :
+             100      1      2   $v eq 'a' ? :
+60           100      1      2   if $i % 2
+62    ***     50      0      6   if $j > 50
+63           100      1      5   if $j == 3
+71    ***     50      1      0   if ($total) { }
+82    ***     50      1      0   if @$list
+83    ***     50      0      1   unless @$list
+84    ***     50      1      0   if grep {$_ > 2;} @$list
+85    ***     50      2      0   if defined $_
+
+
+Conditions
+----------
+
+and 2 conditions
+
+line  err      %      l     !l   expr
+----- --- ------ ------ ------   ----
+31    ***     50      2      0   $args{'flag'} && 'yes'
+
+and 3 conditions
+
+line  err      %     !l  l&&!r   l&&r   expr
+----- --- ------ ------ ------ ------   ----
+14    ***     66      0      2      1   $n > 0 and $n < 10
+      ***     66      0      1      1   $n >= 10 and $n < 100
+33    ***     66      1      0      1   $args{'count'} &&= $args{'count'} + 1
+
+or 2 conditions
+
+line  err      %      l     !l   expr
+----- --- ------ ------ ------   ----
+29           100      1      1   $args{'name'} // "anon"
+30    ***     50      0      2   $args{'size'} || 1
+32           100      1      1   $args{'count'} ||= 0
+34    ***     50      0      2   $args{'tag'} //= "none"
+36    ***     50      0      2   $flag // "no"
+85    ***     50      1      0   (grep {$_ > 0 if defined $_;} @$list)[0] // "none"
+
+or 3 conditions
+
+line  err      %      l  !l&&r !l&&!r   expr
+----- --- ------ ------ ------ ------   ----
+14    ***     66      1      1      0   $n >= 10 and $n < 100 or $n == 1000
+
+xor 4 conditions
+
+line  err      %   l&&r  l&&!r  !l&&r !l&&!r   expr
+----- --- ------ ------ ------ ------ ------   ----
+41    ***     25      0      1      0      0   $a xor $b
+
+
+Covered Subroutines
+-------------------
+
+Subroutine            Count Location                          
+--------------------- ----- ----------------------------------
+BEGIN                     3 lib/Nacre/Fixture/Conditions.pm:6 
+BEGIN                     3 lib/Nacre/Fixture/Conditions.pm:7 
+BEGIN                     3 lib/Nacre/Fixture/Conditions.pm:9 
+classify                  5 lib/Nacre/Fixture/Conditions.pm:12
+defaults                  2 lib/Nacre/Fixture/Conditions.pm:28
+loops                     1 lib/Nacre/Fixture/Conditions.pm:57
+short_circuit_effects     1 lib/Nacre/Fixture/Conditions.pm:80
+ternary_chain             3 lib/Nacre/Fixture/Conditions.pm:48
+xor_and_not               1 lib/Nacre/Fixture/Conditions.pm:40
+
+
+lib/Nacre/Fixture/Evals.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Evals;
+2                                              
+3                                              # String evals: with #line directives pointing back into this file, to a
+4                                              # file that doesn't exist, and plain "(eval N)" code. Devel::Cover can only
+5                                              # attribute coverage to files it can read and digest.
+6                                              
+7              2                    2      3   use strict;
+               2                           5   
+               2                          10   
+8              2                    2      1   use warnings;
+               2                           2   
+               2                         140   
+9                                              
+10                                             my $generated = 0;
+11                                             
+12                                             sub make_adder {
+13             2                    2      2       my ($n) = @_;
+14             2                           6       $generated++;
+15             2                           9       my $code = <<"CODE";
+16                                             #line 200 "lib/Nacre/Fixture/Evals.pm"
+17                                             sub {
+18                                                 my (\$x) = \@_;
+19                                                 return \$x > 0 ? \$x + $n : \$x - $n;
+20                                             }
+21                                             CODE
+22    ***      2   * 50                   82       my $sub = eval $code or die $@;
+23             2                           2       return $sub;
+24                                             }
+25                                             
+26                                             sub make_phantom {
+27             1                    1      1       my $code = <<'CODE';
+28                                             #line 1 "lib/Nacre/Fixture/DoesNotExist.pm"
+29                                             sub {
+30                                                 my ($x) = @_;
+31                                                 if ($x) { return "phantom-true" }
+32                                                 return "phantom-false";
+33                                             }
+34                                             CODE
+35    ***      1   *  0                   38       return eval $code or die $@;
+36                                             }
+37                                             
+38                                             sub anonymous_eval {
+39             1                    1      1       my ($x) = @_;
+40             1                          12       my $r = eval q{ $x && $x > 1 ? "big" : "small" };
+41    ***      1   * 50                    1       die $@ if $@;
+42             1                           1       return $r;
+43                                             }
+44                                             
+45                                             sub block_eval {
+46             2                    2      2       my ($should_die) = @_;
+47             2                           2       my $ok = eval {
+48             2    100                    1           die "asked to die\n" if $should_die;
+49             1                           1           1;
+50                                                 };
+51             2    100                    8       return $ok ? "lived" : "died: $@";
+52                                             }
+53                                             
+54                                             sub define_named {
+55                                                 # Defines a named sub at run time, attributed to this file.
+56    ***      1   * 50             1     13       eval <<'CODE' or die $@;
+57                                             #line 300 "lib/Nacre/Fixture/Evals.pm"
+58                                             sub Nacre::Fixture::Evals::late_bound {
+59                                                 my ($v) = @_;
+60                                                 return $v // "undef";
+61                                             }
+62                                             1;
+63                                             CODE
+64             1                           5       return \&late_bound;
+65                                             }
+66                                             
+67             1                    1      1   sub generated_count { $generated }
+68                                             
+69                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+22    ***     50      0      2   unless my $sub = eval $code
+35    ***      0      0      0   unless return eval $code
+41    ***     50      0      1   if $@
+48           100      1      1   if $should_die
+51           100      1      1   $ok ? :
+56    ***     50      0      1   unless eval "#line 300 \"lib/Nacre/Fixture/Evals.pm\"\nsub Nacre::Fixture::Evals::late_bound {\n    my (\$v) = \@_;\n    return \$v // \"undef\";\n}\n1;\n"
+
+
+Covered Subroutines
+-------------------
+
+Subroutine      Count Location                     
+--------------- ----- -----------------------------
+BEGIN               2 lib/Nacre/Fixture/Evals.pm:7 
+BEGIN               2 lib/Nacre/Fixture/Evals.pm:8 
+anonymous_eval      1 lib/Nacre/Fixture/Evals.pm:39
+block_eval          2 lib/Nacre/Fixture/Evals.pm:46
+define_named        1 lib/Nacre/Fixture/Evals.pm:56
+generated_count     1 lib/Nacre/Fixture/Evals.pm:67
+make_adder          2 lib/Nacre/Fixture/Evals.pm:13
+make_phantom        1 lib/Nacre/Fixture/Evals.pm:27
+
+
+lib/Nacre/Fixture/Filter/Swap.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Filter::Swap;
+2                                              
+3              2                    2      2   use strict;
+               2                           2   
+               2                          13   
+4              2                    2     11   use warnings;
+               2                           1   
+               2                          14   
+5              2                    2    353   use Filter::Simple;
+               2                        5785   
+               2                           4   
+6                                              
+7                                              FILTER_ONLY code => sub { s/\bSWAPME\(/uc(/g };
+8                                              
+9                                              1;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                          
+---------- ----- ----------------------------------
+BEGIN          2 lib/Nacre/Fixture/Filter/Swap.pm:3
+BEGIN          2 lib/Nacre/Fixture/Filter/Swap.pm:4
+BEGIN          2 lib/Nacre/Fixture/Filter/Swap.pm:5
+
+
+lib/Nacre/Fixture/Filtered.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Filtered;
+2                                              
+3                                              # A source filter rewrites the code Perl compiles, so the statements
+4                                              # Devel::Cover sees no longer match the text on disk line-for-line.
+5                                              
+6              2                    2      6   use strict;
+               2                           7   
+               2                          21   
+7              2                    2      2   use warnings;
+               2                           1   
+               2                          13   
+8              2                    2    223   use Nacre::Fixture::Filter::Swap;
+               2                           6   
+               2                           4   
+9                                              
+10                                             sub shout {
+11             1                    1      1       my ($s) = @_;
+12    ***      1   * 50                    4       return SWAPME($s) if length $s;
+13    ***     *0                                   return "";
+14                                             }
+15                                             
+16                                             sub quiet {
+17    ***     *0                   *0              my ($s) = @_;
+18    ***     *0                                   return lc $s;
+19                                             }
+20                                             
+21                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+12    ***     50      1      0   if length $s
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                        
+---------- ----- --------------------------------
+BEGIN          2 lib/Nacre/Fixture/Filtered.pm:6 
+BEGIN          2 lib/Nacre/Fixture/Filtered.pm:7 
+BEGIN          2 lib/Nacre/Fixture/Filtered.pm:8 
+shout          1 lib/Nacre/Fixture/Filtered.pm:11
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                        
+---------- ----- --------------------------------
+quiet          0 lib/Nacre/Fixture/Filtered.pm:17
+
+
+lib/Nacre/Fixture/Forky.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Forky;
+2                                              
+3                                              # Children inherit the parent's coverage state and write their own run when
+4                                              # they exit normally; a child that leaves via POSIX::_exit writes nothing.
+5                                              
+6              3                    3      3   use strict;
+               3                           2   
+               3                          20   
+7              3                    3     12   use warnings;
+               3                           2   
+               3                          25   
+8              3                    3      7   use POSIX ();
+               3                           1   
+               3                         110   
+9                                              
+10                                             sub child_work {
+11             1                    1      3       my ($n) = @_;
+12             1                           4       my $acc = 0;
+13             1                          11       for my $i (1 .. $n) {
+14            10    100                   18           $acc += $i % 3 ? $i : -$i;
+15                                                 }
+16             1                           1       return $acc;
+17                                             }
+18                                             
+19             1                    1      1   sub parent_only { return "parent" }
+20                                             
+21                                             sub fork_and_wait {
+22             3                    3      3       my ($mode) = @_;
+23             3                        4937       my $pid = fork;
+24    ***      3   * 50                  611       die "fork: $!" unless defined $pid;
+25             3    100                  556       if ($pid == 0) {
+26             1                          14           child_work(10);
+27    ***      1   * 50                    2           if ($mode eq "hard") {
+28    ***     *0                           0               POSIX::_exit(0);
+29                                                     }
+30             1                         109           exit 0;
+31                                                 }
+32             2                       33161       waitpid $pid, 0;
+33             2                          34       return $? >> 8;
+34                                             }
+35                                             
+36                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+14           100      7      3   $i % 3 ? :
+24    ***     50      0      3   unless defined $pid
+25           100      1      2   if ($pid == 0)
+27    ***     50      0      1   if ($mode eq "hard")
+
+
+Covered Subroutines
+-------------------
+
+Subroutine    Count Location                     
+------------- ----- -----------------------------
+BEGIN             3 lib/Nacre/Fixture/Forky.pm:6 
+BEGIN             3 lib/Nacre/Fixture/Forky.pm:7 
+BEGIN             3 lib/Nacre/Fixture/Forky.pm:8 
+child_work        1 lib/Nacre/Fixture/Forky.pm:11
+fork_and_wait     3 lib/Nacre/Fixture/Forky.pm:22
+parent_only       1 lib/Nacre/Fixture/Forky.pm:19
+
+
+lib/Nacre/Fixture/Formats.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Formats;
+2                                              
+3              2                    2      4   use strict;
+               2                           4   
+               2                          19   
+4              2                    2      2   use warnings;
+               2                           5   
+               2                         134   
+5                                              
+6                                              our ($name, $qty);
+7                                              
+8                                              format REPORT =
+9                                              @<<<<<<<<<< @>>>>
+10                                             $name,      $qty
+11                                             .
+12                                             
+13                                             sub report {
+14             1                    1      2       my (%items) = @_;
+15             1                           5       my $out = "";
+16    ***      1   * 50                    6       open my $fh, ">", \$out or die;
+17             1                         582       my $old = select $fh;
+18             1                           1       $~ = "REPORT";
+19             1                           1       for (sort keys %items) {
+20             2                           6           ($name, $qty) = ($_, $items{$_});
+21             2                           1           write;
+22                                                 }
+23             1                           6       select $old;
+24             1                           1       close $fh;
+25             1                           2       return $out;
+26                                             }
+27                                             
+28                                             sub heredocs {
+29             1                    1      0       my ($which) = @_;
+30             1                           1       my $a = <<~EOT;
+31                                                     indented $which
+32                                                     EOT
+33             1                           1       my $b = <<'RAW' . <<"COOKED";
+34                                             raw $which
+35                                             RAW
+36                                             cooked $which
+37                                             COOKED
+38    ***      1   * 50                    1       return $which eq "a" ? $a : $b;
+39                                             }
+40                                             
+41                                             =head1 NAME
+42                                             
+43                                             Nacre::Fixture::Formats - pod in the middle of code
+44                                             
+45                                             =cut
+46                                             
+47    ***     *0                   *0      0   sub after_pod { return "after pod" }
+48                                             
+49                                             sub data_lines {
+50             1                    1     10       my @lines = grep { length } map { chomp; $_ } <DATA>;
+               4                           2   
+               4                          15   
+               4                           7   
+51             1                           6       return scalar @lines;
+52                                             }
+53                                             
+54                                             1;
+55                                             
+56                                             __DATA__
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+16    ***     50      0      1   unless open my $fh, ">", \$out
+38    ***     50      1      0   $which eq 'a' ? :
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                       
+---------- ----- -------------------------------
+BEGIN          2 lib/Nacre/Fixture/Formats.pm:3 
+BEGIN          2 lib/Nacre/Fixture/Formats.pm:4 
+data_lines     1 lib/Nacre/Fixture/Formats.pm:50
+heredocs       1 lib/Nacre/Fixture/Formats.pm:29
+report         1 lib/Nacre/Fixture/Formats.pm:14
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                       
+---------- ----- -------------------------------
+after_pod      0 lib/Nacre/Fixture/Formats.pm:47
+
+
+lib/Nacre/Fixture/Generated.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Generated;
+2                                              
+3                                              # Accessor generation in the style of Moo/Sub::Quote and Class::Accessor:
+4                                              # closures installed into the symbol table, and string-eval'd constructors.
+5                                              
+6              2                    2      3   use strict;
+               2                           1   
+               2                          11   
+7              2                    2      8   use warnings;
+               2                           2   
+               2                          29   
+8                                              
+9                                              sub import {
+10             4                    4      7       my ($class, @fields) = @_;
+11             4                           2       my $target = caller;
+12             2                    2      6       no strict 'refs';
+               2                           1   
+               2                          96   
+13             4                           3       for my $f (@fields) {
+14             4                           8           *{"${target}::$f"} = sub {
+15             4                    4      2               my $self = shift;
+16             4    100                   12               $self->{$f} = shift if @_;
+17             4                          14               return $self->{$f};
+18             4                           8           };
+19             4                    1     10           *{"${target}::has_$f"} = sub { exists $_[0]{$f} };
+               4                           7   
+               1                           1   
+20                                                 }
+21                                                 my $checks = join "\n", map {
+22             4                           9           qq{    die "missing $_" unless exists \$args{$_} || \$lenient;}
+               4                          13   
+23                                                 } @fields;
+24             4                           6       my $src = <<"CODE";
+25                                             package $target;
+26                                             sub new {
+27                                                 my (\$class, \%args) = \@_;
+28                                                 my \$lenient = delete \$args{lenient};
+29                                             $checks
+30                                                 return bless {\%args}, ref(\$class) || \$class;
+31                                             }
+32                                             1;
+33                                             CODE
+34    ***      4   * 50   * 66      3     79       eval $src or die $@;
+      ***      3   * 50    100     *0     11   
+      ***      3    100   * 33             3   
+      ***      3          *  0             3   
+               3                          14   
+               2                           5   
+      ***     *0                           0   
+      ***     *0                           0   
+      ***     *0                           0   
+35                                             }
+36                                             
+37                                             package Nacre::Fixture::Generated::Point;
+38             2                    2      5   BEGIN { Nacre::Fixture::Generated->import(qw(x y)) }
+39                                             
+40                                             sub norm {
+41             1                    1      1       my ($self) = @_;
+42             1                           0       return sqrt($self->x ** 2 + $self->y ** 2);
+43                                             }
+44                                             
+45                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+16           100      1      3   if @_
+34    ***     50      0      4   unless eval $src
+      ***     50      0      3   unless exists $args{'x'} or $lenient
+             100      1      2   unless exists $args{'y'} or $lenient
+
+
+Conditions
+----------
+
+or 3 conditions
+
+line  err      %      l  !l&&r !l&&!r   expr
+----- --- ------ ------ ------ ------   ----
+34    ***     66      2      1      0   exists $args{'x'} or $lenient
+             100      1      1      1   exists $args{'y'} or $lenient
+      ***     33      0      2      0   ref $class || $class
+      ***      0      0      0      0   ref $class || $class
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                         
+---------- ----- ---------------------------------
+BEGIN          2 lib/Nacre/Fixture/Generated.pm:12
+BEGIN          2 lib/Nacre/Fixture/Generated.pm:38
+BEGIN          2 lib/Nacre/Fixture/Generated.pm:6 
+BEGIN          2 lib/Nacre/Fixture/Generated.pm:7 
+__ANON__       4 lib/Nacre/Fixture/Generated.pm:15
+__ANON__       1 lib/Nacre/Fixture/Generated.pm:19
+import         4 lib/Nacre/Fixture/Generated.pm:10
+new            3 lib/Nacre/Fixture/Generated.pm:34
+norm           1 lib/Nacre/Fixture/Generated.pm:41
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                         
+---------- ----- ---------------------------------
+new            0 lib/Nacre/Fixture/Generated.pm:34
+
+
+lib/Nacre/Fixture/Modern.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Modern;
+2                                              
+3              2                    2      6   use strict;
+               2                           5   
+               2                          12   
+4              2                    2      1   use warnings;
+               2                           1   
+               2                          18   
+5              2                    2      6   use feature qw(signatures state current_sub postderef say);
+               2                           1   
+               2                          52   
+6              2                    2      1   no warnings qw(experimental::signatures);
+               2                           4   
+               2                         158   
+7                                              
+8              2                    2      6   sub greet ($name, $greeting = "hello", @rest) {
+               2                           6   
+               2                           1   
+               2                           1   
+               2                           1   
+9              2    100                   11       return "$greeting, $name" . (@rest ? " (+" . scalar(@rest) . ")" : "");
+10                                             }
+11                                             
+12                                             sub counter {
+13             3                    3    121       state $n = 0;
+14             3                           3       return ++$n;
+15                                             }
+16                                             
+17                                             sub fact ($n) {
+18                                                 my sub helper ($k, $acc) {
+19                                                     return $acc if $k <= 1;
+20                                                     return __SUB__->($k - 1, $acc * $k);
+21                                                 }
+22                                                 return helper($n, 1);
+23                                             }
+24                                             
+25             1                    1      1   sub deref ($ref) {
+               1                           0   
+               1                           3   
+26    ***      1   *  0                    2       return ref $ref eq 'ARRAY' ? scalar $ref->@*
+      ***          * 50                        
+27                                                      : ref $ref eq 'HASH'  ? join(",", sort keys $ref->%*)
+28                                                      : "scalar";
+29                                             }
+30                                             
+31                                             package Nacre::Fixture::Modern::Inner {
+32             1                    1      3       sub new ($class) { bless { made => 1 }, $class }
+               1                           1   
+               1                           3   
+               1                           3   
+33    ***      1   * 50             1      1       sub made ($self) { $self->{made} ? "made" : "unmade" }
+               1                           0   
+               1                           1   
+               1                           1   
+34                                             }
+35                                             
+36                                             package Nacre::Fixture::Modern::Unused {
+37    ***     *0                   *0              sub never ($x) { return $x * 2 }
+      ***     *0                               
+      ***     *0                               
+      ***     *0                               
+38                                             }
+39                                             
+40                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+9            100      1      1   @rest ? :
+26    ***      0      0      0   ref $ref eq 'HASH' ? :
+      ***     50      1      0   ref $ref eq 'ARRAY' ? :
+33    ***     50      1      0   $self->{'made'} ? :
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                      
+---------- ----- ------------------------------
+BEGIN          2 lib/Nacre/Fixture/Modern.pm:3 
+BEGIN          2 lib/Nacre/Fixture/Modern.pm:4 
+BEGIN          2 lib/Nacre/Fixture/Modern.pm:5 
+BEGIN          2 lib/Nacre/Fixture/Modern.pm:6 
+counter        3 lib/Nacre/Fixture/Modern.pm:13
+deref          1 lib/Nacre/Fixture/Modern.pm:25
+greet          2 lib/Nacre/Fixture/Modern.pm:8 
+made           1 lib/Nacre/Fixture/Modern.pm:33
+new            1 lib/Nacre/Fixture/Modern.pm:32
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                      
+---------- ----- ------------------------------
+never          0 lib/Nacre/Fixture/Modern.pm:37
+
+
+lib/Nacre/Fixture/Overloaded.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Overloaded;
+2                                              
+3              2                    2      3   use strict;
+               2                           0   
+               2                           9   
+4              2                    2      7   use warnings;
+               2                           2   
+               2                          62   
+5                                              
+6                                              use overload
+7              2                    2      2       '""'   => sub { "Money(" . $_[0]->{cents} . ")" },
+8                                                  '+'    => \&add,
+9     ***      1   * 50             1      1       '<=>'  => sub { my ($a, $b, $swap) = @_; my $r = $a->{cents} <=> (ref $b ? $b->{cents} : $b); $swap ? -$r : $r },
+      ***      1   * 50                    1   
+               1                           1   
+10             1                    1      1       'bool' => sub { $_[0]->{cents} != 0 },
+11             2                    2      7       fallback => 1;
+               2                           1   
+               2                         153   
+12                                             
+13             3                    3      2   sub new { my ($c, $cents) = @_; bless { cents => $cents }, $c }
+               3                           3   
+14                                             
+15                                             sub add {
+16             1                    1      1       my ($a, $b) = @_;
+17    ***      1   * 50                    1       return __PACKAGE__->new($a->{cents} + (ref $b ? $b->{cents} : $b));
+18                                             }
+19                                             
+20                                             package Nacre::Fixture::Overloaded::Counter;
+21                                             
+22             1                    1      1   sub TIEHASH  { bless { data => {}, reads => 0 }, shift }
+23             3                    3      2   sub FETCH    { my ($s, $k) = @_; $s->{reads}++; $s->{data}{$k} }
+               3                           2   
+               3                           2   
+24             3                    3      3   sub STORE    { my ($s, $k, $v) = @_; $s->{data}{$k} = $v }
+               3                           1   
+25    ***     *0                   *0      0   sub EXISTS   { exists $_[0]{data}{$_[1]} }
+26    ***     *0                   *0      0   sub DELETE   { delete $_[0]{data}{$_[1]} }
+27    ***     *0                   *0      0   sub CLEAR    { %{ $_[0]{data} } = () }
+      ***     *0                           0   
+28             1                    1      0   sub FIRSTKEY { my @k = sort keys %{ $_[0]{data} }; $k[0] }
+               1                           1   
+               1                           2   
+29                                             sub NEXTKEY  {
+30             3                    3      0       my ($s, $last) = @_;
+31             3                           2       my @k = sort keys %{ $s->{data} };
+               3                           1   
+32             3    100                    2       for my $i (0 .. $#k) { return $k[$i + 1] if $k[$i] eq $last }
+               6                           5   
+33    ***     *0                                   return;
+34                                             }
+35                                             
+36                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+9     ***     50      0      1   ref $b ? :
+      ***     50      0      1   $swap ? :
+17    ***     50      0      1   ref $b ? :
+32           100      3      3   if $k[$i] eq $last
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                          
+---------- ----- ----------------------------------
+BEGIN          2 lib/Nacre/Fixture/Overloaded.pm:11
+BEGIN          2 lib/Nacre/Fixture/Overloaded.pm:3 
+BEGIN          2 lib/Nacre/Fixture/Overloaded.pm:4 
+FETCH          3 lib/Nacre/Fixture/Overloaded.pm:23
+FIRSTKEY       1 lib/Nacre/Fixture/Overloaded.pm:28
+NEXTKEY        3 lib/Nacre/Fixture/Overloaded.pm:30
+STORE          3 lib/Nacre/Fixture/Overloaded.pm:24
+TIEHASH        1 lib/Nacre/Fixture/Overloaded.pm:22
+__ANON__       1 lib/Nacre/Fixture/Overloaded.pm:10
+__ANON__       2 lib/Nacre/Fixture/Overloaded.pm:7 
+__ANON__       1 lib/Nacre/Fixture/Overloaded.pm:9 
+add            1 lib/Nacre/Fixture/Overloaded.pm:16
+new            3 lib/Nacre/Fixture/Overloaded.pm:13
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                          
+---------- ----- ----------------------------------
+CLEAR          0 lib/Nacre/Fixture/Overloaded.pm:27
+DELETE         0 lib/Nacre/Fixture/Overloaded.pm:26
+EXISTS         0 lib/Nacre/Fixture/Overloaded.pm:25
+
+
+lib/Nacre/Fixture/Recursion.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Recursion;
+2                                              
+3              5                    5   1290   use strict;
+               5                           4   
+               5                          20   
+4              5                    5      3   use warnings;
+               5                           8   
+               5                         308   
+5                                              
+6             12    100            12  11351   sub is_even { my ($n) = @_; return $n == 0 ? 1 : is_odd($n - 1) }
+              12                          12   
+7     ***     10   * 50            10      6   sub is_odd  { my ($n) = @_; return $n == 0 ? 0 : is_even($n - 1) }
+              10                           8   
+8                                              
+9              5    100             5      6   sub by_length_then_alpha { length($a) <=> length($b) or $a cmp $b }
+10                                             
+11             1                    1      1   sub sorted { return sort by_length_then_alpha @_ }
+12                                             
+13                                             our $depth = 0;
+14                                             sub nested_local {
+15             4                    4      2       my ($n) = @_;
+16             4                           2       local $depth = $depth + 1;
+17             4    100                    5       return $n <= 0 ? $depth : nested_local($n - 1);
+18                                             }
+19                                             
+20                                             sub context {
+21    ***      1   *  0             1      1       return wantarray ? "list" : defined(wantarray) ? "scalar" : do { our $void = 1; "void" };
+      ***     *0   * 50                    0   
+      ***     *0                           0   
+22                                             }
+23                                             
+24                                             sub make_counters {
+25             1                    1      1       my @subs;
+26             1                           1       for my $i (1 .. 3) {
+27             3                           3           my $count = $i * 10;
+28             3                    1      3           push @subs, sub { return $count++ };
+               1                           1   
+29                                                 }
+30             1                           1       return @subs;
+31                                             }
+32                                             
+33                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+6            100      4      8   $n == 0 ? :
+7     ***     50      0     10   $n == 0 ? :
+9            100      1      4   unless length $a <=> length $b
+17           100      1      3   $n <= 0 ? :
+21    ***      0      0      0   defined wantarray ? :
+      ***     50      1      0   wantarray ? :
+
+
+Covered Subroutines
+-------------------
+
+Subroutine           Count Location                         
+-------------------- ----- ---------------------------------
+BEGIN                    5 lib/Nacre/Fixture/Recursion.pm:3 
+BEGIN                    5 lib/Nacre/Fixture/Recursion.pm:4 
+__ANON__                 1 lib/Nacre/Fixture/Recursion.pm:28
+by_length_then_alpha     5 lib/Nacre/Fixture/Recursion.pm:9 
+context                  1 lib/Nacre/Fixture/Recursion.pm:21
+is_even                 12 lib/Nacre/Fixture/Recursion.pm:6 
+is_odd                  10 lib/Nacre/Fixture/Recursion.pm:7 
+make_counters            1 lib/Nacre/Fixture/Recursion.pm:25
+nested_local             4 lib/Nacre/Fixture/Recursion.pm:15
+sorted                   1 lib/Nacre/Fixture/Recursion.pm:11
+
+
+lib/Nacre/Fixture/Twin.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Twin;
+2                                              
+3                                              # Loaded once through @INC and once by absolute path from another test, and
+4                                              # an identical copy lives at lib/Nacre/Fixture/TwinCopy.pm. Devel::Cover
+5                                              # keys structure by content digest, so all of these are one "file".
+6                                              
+7              1                    1      5   use strict;
+               1                           0   
+               1                           4   
+8              1                    1      1   use warnings;
+               1                           0   
+               1                          11   
+9                                              
+10                                             sub twin {
+11    ***     *0                   *0              my ($x) = @_;
+12    ***     *0   *  0                            return $x ? "left" : "right";
+13                                             }
+14                                             
+15                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+12    ***      0      0      0   $x ? :
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                    
+---------- ----- ----------------------------
+BEGIN          1 lib/Nacre/Fixture/Twin.pm:7 
+BEGIN          1 lib/Nacre/Fixture/Twin.pm:8 
+
+Uncovered Subroutines
+---------------------
+
+Subroutine Count Location                    
+---------- ----- ----------------------------
+twin           0 lib/Nacre/Fixture/Twin.pm:11
+
+
+lib/Nacre/Fixture/Uncoverable.pm
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              package Nacre::Fixture::Uncoverable;
+2                                              
+3                                              # Every documented (and a few undocumented) spellings of Devel::Cover's
+4                                              # "# uncoverable" comments. nacre must read these exactly as Devel::Cover does.
+5                                              
+6              2                    2      2   use strict;
+               2                           6   
+               2                           9   
+7              2                    2      1   use warnings;
+               2                           1   
+               2                          96   
+8                                              
+9                                              sub same_line {
+10             1                    1      2       my ($x) = @_;
+11             1   - 50                    1       return "never" if $x eq "impossible"; # uncoverable branch true
+12             1          - 50             1       my $y = $x || "default";              # uncoverable condition right
+13             1                           1       return $y;
+14                                             }
+15                                             
+16                                             sub defensive {
+17             1                    1      1       my ($x) = @_;
+18                                                 # uncoverable branch true
+19             1   - 50                    1       if (!defined $x) {
+20                                                     # uncoverable statement
+21            -0                           0           die "no x";
+22                                                 }
+23             1                           1       return $x * 2;
+24                                             }
+25                                             
+26                                             # uncoverable subroutine
+27                                             sub never_called {
+28    ***     *0                   *0      0       return 42;
+29                                             }
+30                                             
+31                                             sub counted {
+32             1                    1      1       my ($v) = @_;
+33                                                 # uncoverable branch false count:2
+34                                                 # uncoverable branch true count:1 class:ignore_covered_err note:defensive
+35    ***      1  *- 50                    1       my $r = $v ? ($v > 10 ? "big" : "small") : "none";
+                   - 50                        
+36             1                           1       return $r;
+37                                             }
+38                                             
+39                                             sub ranges {
+40             1                    1      0       my @x = @_;
+41                                                 # uncoverable statement count:1..2,4
+42    ***    *-1                           2       my $a = 1; my $b = 2; my $c = 3; my $d = 4;
+      ***    *-1                           0   
+               1                           1   
+      ***    *-1                           1   
+43             1                           1       return $a + $b + $c + $d + @x;
+44                                             }
+45                                             
+46                                             sub covered_but_marked {
+47    ***    *-1                    1      1       return "called"; # uncoverable statement
+48                                             }
+49                                             
+50                                             sub odd_types {
+51             1                    1      0       my ($x) = @_;
+52    ***      1   *  0  *- 33             1       return 1 if $x && $x->{y}; # uncoverable condition sideways
+53    ***      1   * 50                    1       return 2 unless $x;        # uncoverable branch bogus count:9
+54    ***     *0                                   return 3;
+55                                             }
+56                                             
+57                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+11          - 50     -0      1   if $x eq "impossible"
+19          - 50     -0      1   unless (defined $x)
+35    ***   - 50     -1      0   $v > 10 ? :
+            - 50      1     -0   $v ? :
+52    ***      0      0      0   if $x and $x->{'y'}
+53    ***     50      1      0   unless $x
+
+
+Conditions
+----------
+
+and 3 conditions
+
+line  err      %     !l  l&&!r   l&&r   expr
+----- --- ------ ------ ------ ------   ----
+52    ***   - 33      1      0      0   $x and $x->{'y'}
+
+or 2 conditions
+
+line  err      %      l     !l   expr
+----- --- ------ ------ ------   ----
+12          - 50      1     -0   $x || 'default'
+
+
+Covered Subroutines
+-------------------
+
+Subroutine         Count Location                           
+------------------ ----- -----------------------------------
+BEGIN                  2 lib/Nacre/Fixture/Uncoverable.pm:6 
+BEGIN                  2 lib/Nacre/Fixture/Uncoverable.pm:7 
+counted                1 lib/Nacre/Fixture/Uncoverable.pm:32
+covered_but_marked     1 lib/Nacre/Fixture/Uncoverable.pm:47
+defensive              1 lib/Nacre/Fixture/Uncoverable.pm:17
+odd_types              1 lib/Nacre/Fixture/Uncoverable.pm:51
+ranges                 1 lib/Nacre/Fixture/Uncoverable.pm:40
+same_line              1 lib/Nacre/Fixture/Uncoverable.pm:10
+
+Uncovered Subroutines
+---------------------
+
+Subroutine         Count Location                           
+------------------ ----- -----------------------------------
+never_called           0 lib/Nacre/Fixture/Uncoverable.pm:28
+
+
+lib/odd dir/helper file.pl
+
+line  err   stmt   bran   cond    sub   time   code
+1                                              # A file with a space in its path, loaded with do().
+2              1                    1      1   use strict;
+               1                           1   
+               1                           6   
+3              1                    1      1   use warnings;
+               1                           0   
+               1                          28   
+4                                              
+5                                              sub odd_helper {
+6              1                    1      0       my ($x) = @_;
+7     ***      1   * 50                    2       return $x > 1 ? "many" : "few";
+8                                              }
+9                                              
+10                                             1;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+7     ***     50      1      0   $x > 1 ? :
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location                    
+---------- ----- ----------------------------
+BEGIN          1 lib/odd dir/helper file.pl:2
+BEGIN          1 lib/odd dir/helper file.pl:3
+odd_helper     1 lib/odd dir/helper file.pl:6
+
+
+lib/odd dir/ünïcødé.pl
+
+line  err   stmt   bran   cond    sub   time   code
+t/00-load.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1256   use strict;
+               1                           1   
+               1                           6   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                          10   
+3              1                    1    239   use Test::More;
+               1                       45967   
+               1                           1   
+4                                              
+5              1                       42817   for my $m (qw(Conditions Evals Generated Autoload Forky Modern Filtered
+6                                                            Overloaded Formats Recursion Twin Uncoverable)) {
+7             12                    1    798       use_ok("Nacre::Fixture::$m");
+               1                    1    159   
+               1                    1      1   
+               1                    1      1   
+               1                    1      6   
+               1                    1    142   
+               1                    1      1   
+               1                    1      0   
+               1                    1      7   
+               1                    1    116   
+               1                    1      3   
+               1                    1      0   
+               1                           1   
+               1                         112   
+               1                           5   
+               1                           0   
+               1                           3   
+               1                         110   
+               1                           0   
+               1                           1   
+               1                           2   
+               1                         103   
+               1                           1   
+               1                           0   
+               1                           3   
+               1                         126   
+               1                           5   
+               1                           1   
+               1                           3   
+               1                         132   
+               1                           4   
+               1                           1   
+               1                           3   
+               1                         118   
+               1                           0   
+               1                           1   
+               1                           3   
+               1                         123   
+               1                           5   
+               1                           1   
+               1                           2   
+               1                         146   
+               1                           1   
+               1                           1   
+               1                           2   
+               1                         226   
+               1                           0   
+               1                           0   
+               1                           4   
+8                                              }
+9              1                          72   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location     
+---------- ----- -------------
+BEGIN          1 t/00-load.t:1
+BEGIN          1 t/00-load.t:2
+BEGIN          1 t/00-load.t:3
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+BEGIN          1 t/00-load.t:7
+
+
+t/autoload.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1243   use strict;
+               1                           1   
+               1                           6   
+2              1                    1      1   use warnings;
+               1                           1   
+               1                           8   
+3              1                    1    248   use Test::More;
+               1                       23416   
+               1                           6   
+4              1                    1   8840   use Nacre::Fixture::Autoload;
+               1                           3   
+               1                         316   
+5                                              
+6                                              {
+7              1                       32767       my $o = Nacre::Fixture::Autoload->new(id => 1, colour => "red");
+               1                           2   
+8              1                           1       is $o->colour, "red", "autoloaded";
+9              1                          85       is $o->colour, "red", "installed";
+10             1                          55       ok $o->can("colour"), "can";
+11             1                          52       ok !$o->can("nope"), "can't";
+12             1                          49       is $o->dispatch(upper => "abc"), "ABC", "goto dispatch";
+13             1                          49       is $o->dispatch("missing"), undef, "no dispatch";
+14                                             }
+15             1                           2   is_deeply \@Nacre::Fixture::Autoload::destroyed, [1], "DESTROY ran";
+16             1                         106   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location      
+---------- ----- --------------
+BEGIN          1 t/autoload.t:1
+BEGIN          1 t/autoload.t:2
+BEGIN          1 t/autoload.t:3
+BEGIN          1 t/autoload.t:4
+
+
+t/chdir.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1072   use strict;
+               1                           1   
+               1                           7   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                           9   
+3              1                    1    187   use Test::More;
+               1                       47480   
+               1                           1   
+4              1                    1    254   use FindBin;
+               1                         225   
+               1                         368   
+5                                              
+6     ***      1   * 50                37711   chdir "$FindBin::Bin" or die;
+7              1                         140   require "../lib/Nacre/Fixture/Chdir.pm";
+8              1                           1   is Nacre::Fixture::Chdir::where(), "chdir'd", "loaded relative to t/";
+9              1                          95   done_testing;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+6     ***     50      0      1   unless chdir "$FindBin::Bin"
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location   
+---------- ----- -----------
+BEGIN          1 t/chdir.t:1
+BEGIN          1 t/chdir.t:2
+BEGIN          1 t/chdir.t:3
+BEGIN          1 t/chdir.t:4
+
+
+t/conditions.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1014   use strict;
+               1                           0   
+               1                           5   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                           8   
+3              1                    1    168   use Test::More;
+               1                       22021   
+               1                           5   
+4              1                    1    297   use Nacre::Fixture::Conditions;
+               1                           0   
+               1                         414   
+5                                              
+6              1                       22523   my $C = "Nacre::Fixture::Conditions";
+7                                              is $C->can("classify")->($_->[0]), $_->[1], "classify $_->[1]"
+8              1                           3       for [undef, "undef"], [-3, "negative"], [5, "small"], [50, "medium-ish"];
+9              1                          49   is Nacre::Fixture::Conditions::defaults(name => "x", count => 2),
+10                                                "x,1,no,3,none", "defaults";
+11             1                          49   is Nacre::Fixture::Conditions::defaults(), "anon,1,no,0,none", "all defaults";
+12             1                          47   is Nacre::Fixture::Conditions::xor_and_not(1, 0), "one/a/not-b", "xor";
+13                                             is Nacre::Fixture::Conditions::ternary_chain($_->[0]), $_->[1], "ternary $_->[0]"
+14             1                          48       for ["a", 1], ["c", 3], ["42", 42];
+15             1                          48   is_deeply [Nacre::Fixture::Conditions::loops(2, 3, 4)], [20, 32], "loops";
+16             1                         108   is_deeply [Nacre::Fixture::Conditions::short_circuit_effects([1, 3])],
+17                                                       ["nonempty", "has-big", 1], "short circuit";
+18             1                          94   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location        
+---------- ----- ----------------
+BEGIN          1 t/conditions.t:1
+BEGIN          1 t/conditions.t:2
+BEGIN          1 t/conditions.t:3
+BEGIN          1 t/conditions.t:4
+
+
+t/die-midway.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   2234   use strict;
+               1                           3   
+               1                          11   
+2              1                    1      1   use warnings;
+               1                           3   
+               1                           9   
+3              1                    1    195   use Test::More;
+               1                       21431   
+               1                           2   
+4              1                    1    191   use Nacre::Fixture::Conditions;
+               1                           1   
+               1                         289   
+5                                              
+6              1                       16048   ok Nacre::Fixture::Conditions::classify(1000), "before death";
+7              1                         123   die "this test dies on purpose\n";
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location        
+---------- ----- ----------------
+BEGIN          1 t/die-midway.t:1
+BEGIN          1 t/die-midway.t:2
+BEGIN          1 t/die-midway.t:3
+BEGIN          1 t/die-midway.t:4
+
+
+t/evals.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1124   use strict;
+               1                           1   
+               1                           6   
+2              1                    1      1   use warnings;
+               1                           5   
+               1                          20   
+3              1                    1    168   use Test::More;
+               1                       21022   
+               1                           2   
+4              1                    1    180   use Nacre::Fixture::Evals;
+               1                           0   
+               1                         319   
+5                                              
+6              1                       15518   my $add5 = Nacre::Fixture::Evals::make_adder(5);
+7              1                           1   is $add5->(1), 6, "generated adder";
+8              1                          84   my $add7 = Nacre::Fixture::Evals::make_adder(7);
+9              1                           0   is $add7->(-1), -8, "second generated adder, other branch";
+10             1                          60   is Nacre::Fixture::Evals::make_phantom()->(1), "phantom-true", "phantom file";
+11             1                          57   is Nacre::Fixture::Evals::anonymous_eval(3), "big", "string eval";
+12             1                          56   is Nacre::Fixture::Evals::block_eval(0), "lived", "block eval";
+13             1                          60   like Nacre::Fixture::Evals::block_eval(1), qr/died/, "block eval dies";
+14             1                          55   is Nacre::Fixture::Evals::define_named()->(), "undef", "late bound";
+15             1                          58   is Nacre::Fixture::Evals::generated_count(), 2, "count";
+16             1                          56   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location   
+---------- ----- -----------
+BEGIN          1 t/evals.t:1
+BEGIN          1 t/evals.t:2
+BEGIN          1 t/evals.t:3
+BEGIN          1 t/evals.t:4
+
+
+t/exit-code.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   2612   use strict;
+               1                           1   
+               1                          15   
+2              1                    1      7   use warnings;
+               1                           6   
+               1                          25   
+3              1                    1    451   use Test::More tests => 1;
+               1                       22338   
+               1                           1   
+4              1                    1    350   use Nacre::Fixture::Recursion;
+               1                           1   
+               1                         280   
+5                                              
+6              1                       15796   ok Nacre::Fixture::Recursion::is_odd(1), "then exit 3";
+7              1                         106   exit 3;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location       
+---------- ----- ---------------
+BEGIN          1 t/exit-code.t:1
+BEGIN          1 t/exit-code.t:2
+BEGIN          1 t/exit-code.t:3
+BEGIN          1 t/exit-code.t:4
+
+
+t/filtered.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1258   use strict;
+               1                           1   
+               1                           5   
+2              1                    1      1   use warnings;
+               1                           1   
+               1                           9   
+3              1                    1    192   use Test::More;
+               1                       25809   
+               1                           1   
+4              1                    1    209   use Nacre::Fixture::Filtered;
+               1                           4   
+               1                         395   
+5                                              
+6              1                       22863   is Nacre::Fixture::Filtered::shout("hey"), "HEY", "filtered code ran";
+7              1                         123   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location      
+---------- ----- --------------
+BEGIN          1 t/filtered.t:1
+BEGIN          1 t/filtered.t:2
+BEGIN          1 t/filtered.t:3
+BEGIN          1 t/filtered.t:4
+
+
+t/fork.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              2                    2   2348   use strict;
+               2                           0   
+               2                          16   
+2              2                    2      2   use warnings;
+               2                           8   
+               2                          18   
+3              2                    2    366   use Test::More;
+               2                       45408   
+               2                           4   
+4              2                    2    420   use Nacre::Fixture::Forky;
+               2                           2   
+               2                         590   
+5                                              
+6              2                       44442   is Nacre::Fixture::Forky::fork_and_wait("soft"), 0, "child exited";
+7              1                         124   is Nacre::Fixture::Forky::fork_and_wait("hard"), 0, "child _exit'd";
+8              1                         101   is Nacre::Fixture::Forky::parent_only(), "parent", "parent";
+9              1                          65   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location  
+---------- ----- ----------
+BEGIN          2 t/fork.t:1
+BEGIN          2 t/fork.t:2
+BEGIN          2 t/fork.t:3
+BEGIN          2 t/fork.t:4
+
+
+t/formats.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   2496   use strict;
+               1                           0   
+               1                          16   
+2              1                    1      7   use warnings;
+               1                           1   
+               1                          24   
+3              1                    1    368   use Test::More;
+               1                       23629   
+               1                           2   
+4              1                    1    225   use Nacre::Fixture::Formats;
+               1                           1   
+               1                         286   
+5                                              
+6              1                       15061   like Nacre::Fixture::Formats::report(apples => 3, pears => 10), qr/apples\s+3\n/, "format";
+7              1                          87   is Nacre::Fixture::Formats::heredocs("a"), "indented a\n", "indented heredoc";
+8              1                          68   is Nacre::Fixture::Formats::data_lines(), 3, "__DATA__";
+9              1                          61   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location     
+---------- ----- -------------
+BEGIN          1 t/formats.t:1
+BEGIN          1 t/formats.t:2
+BEGIN          1 t/formats.t:3
+BEGIN          1 t/formats.t:4
+
+
+t/generated.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1197   use strict;
+               1                           6   
+               1                           7   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                           7   
+3              1                    1    176   use Test::More;
+               1                       29416   
+               1                           6   
+4              1                    1    174   use Nacre::Fixture::Generated;
+               1                           5   
+               1                           6   
+5                                              
+6              1                       15218   my $p = Nacre::Fixture::Generated::Point->new(x => 3, y => 4);
+7              1                           7   is $p->norm, 5, "norm via generated accessors";
+8              1                          85   ok $p->has_x, "predicate";
+9              1                          66   $p->x(6);
+10             1                           1   is $p->x, 6, "setter";
+11             1                          66   ok !eval { Nacre::Fixture::Generated::Point->new(x => 1); 1 }, "constructor check fires";
+               1                           9   
+      ***     *0                           0   
+12             1                          60   ok( Nacre::Fixture::Generated::Point->new(lenient => 1), "lenient");
+13             1                          58   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location       
+---------- ----- ---------------
+BEGIN          1 t/generated.t:1
+BEGIN          1 t/generated.t:2
+BEGIN          1 t/generated.t:3
+BEGIN          1 t/generated.t:4
+
+
+t/modern.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1239   use strict;
+               1                           1   
+               1                           5   
+2              1                    1      4   use warnings;
+               1                           1   
+               1                           8   
+3              1                    1    192   use Test::More;
+               1                       23448   
+               1                           2   
+4              1                    1    228   use Nacre::Fixture::Modern;
+               1                           3   
+               1                         304   
+5                                              
+6              1                       15592   is Nacre::Fixture::Modern::greet("bob"), "hello, bob", "default arg";
+7              1                         119   is Nacre::Fixture::Modern::greet("al", "hi", 1, 2), "hi, al (+2)", "slurpy";
+8              1                          65   is Nacre::Fixture::Modern::counter(), $_, "state $_" for 1 .. 3;
+9              1                          56   is Nacre::Fixture::Modern::fact(5), 120, "lexical sub + __SUB__";
+10             1                          53   is Nacre::Fixture::Modern::deref([1, 2]), 2, "postfix array";
+11             1                          53   is(Nacre::Fixture::Modern::Inner->new->made, "made", "package block");
+12             1                          57   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location    
+---------- ----- ------------
+BEGIN          1 t/modern.t:1
+BEGIN          1 t/modern.t:2
+BEGIN          1 t/modern.t:3
+BEGIN          1 t/modern.t:4
+
+
+t/odd-paths.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1196   use strict;
+               1                           0   
+               1                           6   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                           7   
+3              1                    1    189   use Test::More;
+               1                       23909   
+               1                           1   
+4                                              
+5     ***      1   * 50                16750   do "./lib/odd dir/helper file.pl" or die "helper: $@ $!";
+6              1                           1   is odd_helper(5), "many", "space in path";
+7     ***      1   * 50                  160   do "./lib/odd dir/ünïcødé.pl" or die "unicode: $@ $!";
+8              1                           1   ok unicode_helper("abcd"), "non-ascii path";
+9     ***      1   * 50                  151   do "./lib/odd dir/recursion copy.pl" or die "copy: $@ $!";
+10             1                           1   ok Nacre::Fixture::Recursion::is_odd(3), "identical content, third path";
+11             1                          56   done_testing;
+
+
+Branches
+--------
+
+line  err      %   true  false   branch
+----- --- ------ ------ ------   ------
+5     ***     50      0      1   unless do "./lib/odd dir/helper file.pl"
+7     ***     50      0      1   unless do "./lib/odd dir/\303\274n\303\257c\303\270d\303\251.pl"
+9     ***     50      0      1   unless do "./lib/odd dir/recursion copy.pl"
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location       
+---------- ----- ---------------
+BEGIN          1 t/odd-paths.t:1
+BEGIN          1 t/odd-paths.t:2
+BEGIN          1 t/odd-paths.t:3
+
+
+t/overloaded.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1209   use strict;
+               1                           1   
+               1                           7   
+2              1                    1      0   use warnings;
+               1                           1   
+               1                           8   
+3              1                    1    205   use Test::More;
+               1                       24121   
+               1                           1   
+4              1                    1    202   use Nacre::Fixture::Overloaded;
+               1                           0   
+               1                         406   
+5                                              
+6              1                       16057   my $m = Nacre::Fixture::Overloaded->new(150);
+7              1                           5   is "$m", "Money(150)", "stringify";
+8              1                          78   is "" . ($m + 50), "Money(200)", "add";
+9              1                          54   ok $m > 100, "compare";
+10             1                          51   ok !Nacre::Fixture::Overloaded->new(0), "bool";
+11             1                          48   tie my %h, "Nacre::Fixture::Overloaded::Counter";
+12             1                           2   @h{qw(b a c)} = (2, 1, 3);
+13             1                           2   is join(",", map "$_=$h{$_}", keys %h), "a=1,b=2,c=3", "tied iteration";
+14             1                          50   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location        
+---------- ----- ----------------
+BEGIN          1 t/overloaded.t:1
+BEGIN          1 t/overloaded.t:2
+BEGIN          1 t/overloaded.t:3
+BEGIN          1 t/overloaded.t:4
+
+
+t/recursion.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1298   use strict;
+               1                           1   
+               1                           4   
+2              1                    1      1   use warnings;
+               1                           1   
+               1                           7   
+3              1                    1    187   use Test::More;
+               1                       23644   
+               1                           1   
+4              1                    1    205   use Nacre::Fixture::Recursion;
+               1                           1   
+               1                         328   
+5                                              
+6              1                       17910   ok Nacre::Fixture::Recursion::is_even(10), "mutual recursion";
+7              1                         145   is_deeply [Nacre::Fixture::Recursion::sorted(qw(ccc a bb aa))], [qw(a aa bb ccc)], "sort sub";
+8              1                         149   is Nacre::Fixture::Recursion::nested_local(3), 4, "local";
+9              1                          67   my @c = Nacre::Fixture::Recursion::context();
+10             1                           2   is $c[0], "list", "wantarray";
+11             1                          52   my @subs = Nacre::Fixture::Recursion::make_counters();
+12             1                           1   is $subs[1]->(), 20, "closure";
+13             1                          55   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location       
+---------- ----- ---------------
+BEGIN          1 t/recursion.t:1
+BEGIN          1 t/recursion.t:2
+BEGIN          1 t/recursion.t:3
+BEGIN          1 t/recursion.t:4
+
+
+t/subprocess.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1293   use strict;
+               1                           1   
+               1                           8   
+2              1                    1      1   use warnings;
+               1                           0   
+               1                          10   
+3              1                    1    193   use Test::More;
+               1                       24132   
+               1                           2   
+4                                              
+5                                              # A child perl only gets coverage if the test passes the switches along,
+6                                              # as many dists do with $ENV{HARNESS_PERL_SWITCHES}.
+7     ***      1          * 50         16864   my @sw = split ' ', ($ENV{HARNESS_PERL_SWITCHES} // "");
+8              1                       94784   my $out = `$^X @sw -Ilib -MNacre::Fixture::Recursion -e "print Nacre::Fixture::Recursion::is_even(4)"`;
+9              1                          67   is $out, 1, "subprocess ran";
+10             1                         235   done_testing;
+
+
+Conditions
+----------
+
+or 2 conditions
+
+line  err      %      l     !l   expr
+----- --- ------ ------ ------   ----
+7     ***     50      1      0   $ENV{'HARNESS_PERL_SWITCHES'} // ""
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location        
+---------- ----- ----------------
+BEGIN          1 t/subprocess.t:1
+BEGIN          1 t/subprocess.t:2
+BEGIN          1 t/subprocess.t:3
+
+
+t/uncoverable.t
+
+line  err   stmt   bran   cond    sub   time   code
+1              1                    1   1201   use strict;
+               1                           1   
+               1                           6   
+2              1                    1      0   use warnings;
+               1                           1   
+               1                          10   
+3              1                    1    176   use Test::More;
+               1                       23298   
+               1                           1   
+4              1                    1    191   use Nacre::Fixture::Uncoverable;
+               1                           1   
+               1                         283   
+5                                              
+6              1                       16297   my $U = "Nacre::Fixture::Uncoverable";
+7              1                           2   is $U->can("same_line")->("x"), "x", "same line";
+8              1                          88   is $U->can("defensive")->(2), 4, "defensive";
+9              1                          53   is $U->can("counted")->(20), "big", "counted";
+10             1                          51   is $U->can("ranges")->(1), 11, "ranges";
+11             1                          49   is $U->can("covered_but_marked")->(), "called", "covered but uncoverable";
+12             1                          54   is $U->can("odd_types")->(undef), 2, "odd types";
+13             1                          47   done_testing;
+
+
+Covered Subroutines
+-------------------
+
+Subroutine Count Location         
+---------- ----- -----------------
+BEGIN          1 t/uncoverable.t:1
+BEGIN          1 t/uncoverable.t:2
+BEGIN          1 t/uncoverable.t:3
+BEGIN          1 t/uncoverable.t:4
+
+
