@@ -123,12 +123,17 @@ fi
 dc_t=$(cat "$WORK/dc.stdout.time"); nacre_t=$(cat "$WORK/nacre.stdout.time")
 
 # Interop: nacre on the database cover merged; cover on one nacre merged.
-cp -R "$PRISTINE" "$WORK/nmerge_db"
-"$NACRE" merge --db "$WORK/nmerge_db" >/dev/null
+# (nacre merges JSON databases only.)
+NMERGE=0
+[[ ${#EXTRA[@]} -eq 0 && ${DEVEL_COVER_DB_FORMAT:-JSON} == JSON ]] && NMERGE=1
+if [[ $NMERGE == 1 ]]; then
+  cp -R "$PRISTINE" "$WORK/nmerge_db"
+  "$NACRE" merge --db "$WORK/nmerge_db" >/dev/null
+fi
 extras dc ""
 "$NACRE" cover -silent -nosummary -report json -outputdir "$WORK/merged_out" \
   "$WORK/dc/db" ${X[@]+"${X[@]}"} ${ARGS[@]+"${ARGS[@]}"} >/dev/null 2>&1 || true
-if [[ ${#EXTRA[@]} -eq 0 ]]; then
+if [[ $NMERGE == 1 ]]; then
   cover -silent -nosummary -report json -outputdir "$WORK/nmerge_out" \
     "$WORK/nmerge_db" ${ARGS[@]+"${ARGS[@]}"} >/dev/null 2>&1 || true
 fi
@@ -151,7 +156,7 @@ if missing "$WORK/dc/out/cover.json"; then
 else
   same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/nacre/out/cover.json" || result="JSON-DIFF"
   same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/merged_out/cover.json" || result="$result MERGED-DIFF"
-  if [[ ${#EXTRA[@]} -eq 0 ]]; then
+  if [[ $NMERGE == 1 ]]; then
     same normalize-json.pl "$WORK/dc/out/cover.json" "$WORK/nmerge_out/cover.json" || result="$result NACRE-MERGE-DIFF"
   fi
 fi

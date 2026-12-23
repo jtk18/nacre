@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::path::{Path, PathBuf};
+
 use serde_json::Value;
 
 #[derive(Debug, Clone, Default)]
@@ -92,4 +94,33 @@ pub struct Cover {
     /// union of every run's `collected`
     pub collected: BTreeSet<String>,
     pub runs: Vec<RunMeta>,
+    /// how to turn file names into paths
+    pub names: Names,
+}
+
+/// How a database holds file names, which decides what `cover` opens for
+/// a non-ASCII one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Names {
+    /// JSON: names come back as character strings, and Perl opens their
+    /// UTF-8 encoding. As Devel::Cover stored a name's bytes as characters,
+    /// that is not the real file.
+    #[default]
+    Text,
+    /// Sereal and Storable: names are the bytes the file was opened with.
+    Bytes,
+}
+
+impl Names {
+    /// The path of a source file, resolved against `base`.
+    pub fn path(self, base: &Path, file: &str) -> PathBuf {
+        #[cfg(unix)]
+        if self == Names::Bytes {
+            use std::os::unix::ffi::OsStringExt;
+            let bytes = crate::report::perl_print_bytes(file);
+            return base.join(std::ffi::OsString::from_vec(bytes));
+        }
+        // an absolute path replaces `base`
+        base.join(file)
+    }
 }

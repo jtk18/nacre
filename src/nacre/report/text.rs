@@ -11,7 +11,7 @@ use std::path::Path;
 use regex::bytes::Regex;
 
 use super::perl_print_bytes;
-use crate::cover::model::{Cover, FileCover, Outcomes};
+use crate::cover::model::{Cover, FileCover, Names, Outcomes};
 use crate::cover::run::perl_truthy;
 use crate::cover::summary::{condition_count, err_chk, CRITERIA, CRITERIA_SHORT};
 use crate::perlfmt::{gmtime, perl_str, sprintf};
@@ -183,7 +183,13 @@ fn shown<'a>(opts: &'a TextOptions) -> impl Iterator<Item = (&'static str, &'sta
         .map(|(c, s)| (*c, s))
 }
 
-fn print_statement(out: &mut Vec<u8>, file: &str, fc: Option<&FileCover>, opts: &TextOptions) {
+fn print_statement(
+    out: &mut Vec<u8>,
+    file: &str,
+    fc: Option<&FileCover>,
+    names: Names,
+    opts: &TextOptions,
+) {
     print(out, &format!("{file}\n\n"));
     let crits: Vec<(&str, &str)> = shown(opts).collect();
     let mut fmt = String::from("%-5s %3s ");
@@ -198,11 +204,9 @@ fn print_statement(out: &mut Vec<u8>, file: &str, fc: Option<&FileCover>, opts: 
     // Everything before the code column; the code itself is raw bytes.
     let prefix_fmt = &fmt[..fmt.len() - "%s\n".len()];
 
-    // Perl hands open() the string's internal buffer, which for the
-    // JSON-decoded (UTF-8 flagged) name is its UTF-8 encoding. For the
-    // double-encoded names Devel::Cover stores that is not the real file, so,
-    // like `cover`, we fail to open those.
-    let path = opts.base.join(file);
+    // For a non-ASCII name in a JSON database this is not the real file, so,
+    // like `cover`, we fail to open it (see `Names`).
+    let path = names.path(opts.base, file);
     let src = match std::fs::read(&path) {
         Ok(s) => s,
         Err(e) => {
@@ -481,7 +485,7 @@ pub fn report(cover: &Cover, opts: &TextOptions) -> Vec<u8> {
     for file in opts.files {
         let fc = cover.files.get(file);
         if show("statement") {
-            print_statement(&mut out, file, fc, opts);
+            print_statement(&mut out, file, fc, cover.names, opts);
         }
         let Some(fc) = fc else { continue };
         if show("branch") {

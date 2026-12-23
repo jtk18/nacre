@@ -7,7 +7,13 @@
 # Each scenario works on a fresh copy of the fixture dist in
 # $NACRE_CORPUS/fixtures/<scenario>/src (sources may be edited mid-way) and
 # saves its raw database as .../pristine before comparing.
+#
+# DB_FORMAT=Sereal or Storable uses databases in that format (default JSON).
 set -euo pipefail
+
+DB_FORMAT=${DB_FORMAT:-JSON}
+# `cover` reads the format it is told to, whatever the files hold
+export DEVEL_COVER_DB_FORMAT=$DB_FORMAT
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CORPUS=${NACRE_CORPUS:-$ROOT/corpus}
@@ -24,7 +30,7 @@ setup() { # scenario -> prints src dir
 
 prove_cover() { # db, extra Devel::Cover opts, prove args...
   local db=$1 extra=$2; shift 2
-  DEVEL_COVER_DB_FORMAT=JSON \
+  DEVEL_COVER_DB_FORMAT=$DB_FORMAT \
   HARNESS_PERL_SWITCHES="-MDevel::Cover=-db,$db,-silent,1$extra" \
     prove "${PROVE_LIB:--l}" "$@" >/dev/null 2>&1 || true
 }
@@ -107,8 +113,12 @@ run_scenario() {
   esac
 }
 
+# `nacre test` always collects JSON
+[[ $DB_FORMAT == JSON ]] || SCENARIOS=("${SCENARIOS[@]/nacre-runner/}")
+
 status=0
 for s in "${@:-${SCENARIOS[@]}}"; do
+  [[ -n $s ]] || continue
   run_scenario "$s" || status=1
 done
 exit $status

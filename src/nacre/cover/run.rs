@@ -7,11 +7,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::counts::{perl_numify, CritCounts};
+use super::format;
+use super::model::Names;
 
 /// Name of the database file inside a db or run directory (`$DB` in
 /// Devel::Cover::DB).
@@ -19,6 +21,9 @@ pub const DB_FILE: &str = "cover.14";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct DbFile {
+    /// How the format it was read from holds file names.
+    #[serde(skip)]
+    pub names: Names,
     /// A run may be `null` (Devel::Cover's self-cover mode); those are dropped.
     #[serde(default)]
     pub runs: HashMap<String, Option<Run>>,
@@ -82,31 +87,12 @@ pub fn perl_truthy(s: &str) -> bool {
     !(s.is_empty() || s == "0")
 }
 
-/// Read a `cover.14` file. Only the JSON format is supported; the other
-/// formats Devel::Cover can write are detected and rejected with a hint.
+/// Read a `cover.14` file, in any format Devel::Cover writes.
 pub fn read_db_file(path: &Path) -> Result<DbFile> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    check_json_format(&bytes, path)?;
-    serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
-}
-
-pub fn check_json_format(bytes: &[u8], path: &Path) -> Result<()> {
-    let first = bytes.iter().find(|b| !b.is_ascii_whitespace());
-    match first {
-        Some(b'{') | Some(b'[') | None => Ok(()),
-        _ if bytes.starts_with(b"=srl") || bytes.starts_with(b"=\xF3rl") => bail!(
-            "{} is in Sereal format; nacre reads JSON databases only. \
-             Re-run the tests with DEVEL_COVER_DB_FORMAT=JSON",
-            path.display()
-        ),
-        _ if bytes.starts_with(b"pst0") => bail!(
-            "{} is in Storable format; nacre reads JSON databases only. \
-             Re-run the tests with DEVEL_COVER_DB_FORMAT=JSON",
-            path.display()
-        ),
-        _ => bail!(
-            "{} does not look like a JSON coverage database",
-            path.display()
-        ),
+    let mut db: DbFile = format::parse(&bytes, path)?;
+    if format::detect(&bytes) != Some(format::Format::Json) {
+        db.names = Names::Bytes;
     }
+    Ok(db)
 }

@@ -117,8 +117,8 @@ How each check works, and the Devel::Cover quirks found along the way, are in
 
 Requirements:
 - **Rust** (stable) to build.
-- **perl** with **Devel::Cover 1.51** and **JSON::MaybeXS**. nacre reads
-  Devel::Cover's JSON database format, and `nacre test` asks for it.
+- **perl** with **Devel::Cover 1.51** and **JSON::MaybeXS**. `nacre test`
+  has Devel::Cover write its database as JSON.
   Tested with perl 5.34 (macOS), 5.38 and 5.44 (Ubuntu).
 - **macOS or Linux.** The test runner uses Unix process groups.
 
@@ -160,11 +160,11 @@ nacre report --report sonarsummary
 nacre compare -l --batch 50 --out /tmp/nacre-compare
 ```
 
-To use nacre on a database you collect yourself, have Devel::Cover write
-JSON:
+nacre also reports on databases you collect yourself, in any format
+Devel::Cover writes:
 
 ```sh
-DEVEL_COVER_DB_FORMAT=JSON HARNESS_PERL_SWITCHES=-MDevel::Cover prove -lr t
+HARNESS_PERL_SWITCHES=-MDevel::Cover prove -lr t
 nacre report
 ```
 
@@ -177,8 +177,8 @@ file or test names, so they are safe to share even for private code.
   `-ignore`, `-select_re`, `-ignore_re`, `-coverage`, `-prefer_lib`,
   `-ignore_covered_err`, `-silent`, `-nosummary`, `-outputdir`, and extra
   databases.
-- **Not yet:** HTML reports (`cover`'s default), `-write`, and reading
-  Sereal or Storable databases.
+- **Databases:** JSON, Sereal and Storable. `nacre merge` takes JSON only.
+- **Not yet:** HTML reports (`cover`'s default) and `-write`.
 - **Devel::Cover:** checked against 1.51 and 1.52. With another version,
   run `nacre compare` (or `make compare`) and see whether the outputs match.
 - **SonarQube:** the XML matches Devel::Cover::Report::SonarGeneric 0.7,

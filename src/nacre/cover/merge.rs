@@ -12,12 +12,13 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 
 use super::db::run_files;
-use super::run::{check_json_format, perl_truthy, DB_FILE};
+use super::format::{detect, Format};
+use super::run::{perl_truthy, DB_FILE};
 
 #[derive(Debug, Default)]
 pub struct MergeStats {
@@ -28,7 +29,14 @@ pub struct MergeStats {
 
 fn read_runs(path: &Path) -> Result<Map<String, Value>> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    check_json_format(&bytes, path)?;
+    // Merging writes JSON, and `cover` reads every file of a database in the
+    // one format it is set to use.
+    if !matches!(detect(&bytes), Some(Format::Json)) {
+        bail!(
+            "{} is not JSON; nacre can report on Sereal and Storable databases but only merges JSON ones",
+            path.display()
+        );
+    }
     let mut v: Value =
         serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
     Ok(match v.get_mut("runs").map(Value::take) {

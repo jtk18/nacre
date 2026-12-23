@@ -34,8 +34,12 @@ cover_db/
 ```
 
 Formats are Sereal, JSON or Storable, in that order of preference. nacre
-reads JSON only, and `nacre test` sets `DEVEL_COVER_DB_FORMAT=JSON`. The
-other formats are detected and rejected with that hint.
+detects and reads all three (`src/nacre/cover/format.rs`; compressed Sereal,
+which Devel::Cover doesn't write, is rejected). `nacre test` collects JSON,
+and `nacre merge` only merges JSON databases: `cover` expects a database's
+files to share one format. The formats differ in one visible way: Sereal and
+Storable keep a non-ASCII file name as bytes, so `cover` can open that file,
+while through JSON it can't and shows `n/a`. nacre does the same for each.
 
 **Run file**: `{"runs": {"<id>": {collected, count, digests, vec, start,
 finish, run, perl, OS, dir, name, version}}}`.
@@ -241,8 +245,7 @@ Mojolicious's event-loop tests differ by run regardless of the add-on.)
 - [ ] HTML reports (`cover`'s default), vim, `-annotation`, `-launch`,
       `-test`, `-delete`, gcov
 - [ ] Streaming parse of very large `cover.14` files
-- [ ] Optional: read Sereal databases (the format `cover` prefers when
-      Sereal is installed)
+- [x] Read Sereal and Storable databases
 
 ### Phase 3: collection (Devel::Cover's tracker)
 

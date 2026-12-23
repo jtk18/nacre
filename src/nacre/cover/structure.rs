@@ -15,7 +15,7 @@ use md5::{Digest, Md5};
 use serde::Deserialize;
 
 use super::counts::PerlInt;
-use super::run::check_json_format;
+use super::format;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Structure {
@@ -108,15 +108,13 @@ pub struct ConditionInfo {
 impl Structure {
     pub fn read(path: &Path) -> Result<Structure> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        check_json_format(&bytes, path)?;
-        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+        format::parse(&bytes, path)
     }
 
-    /// The raw JSON, for merging structures from several databases.
+    /// The whole structure, for merging structures from several databases.
     pub fn read_value(path: &Path) -> Result<serde_json::Value> {
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        check_json_format(&bytes, path)?;
-        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+        format::parse(&bytes, path)
     }
 
     /// Lines of the locations of `criterion`, in count order. `time` uses the

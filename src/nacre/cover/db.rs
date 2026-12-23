@@ -28,7 +28,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 
 use super::counts::CritCounts;
-use super::model::{Cover, FileCover, Lines, Outcomes, RunMeta, Statement, Subroutine};
+use super::model::{Cover, FileCover, Lines, Names, Outcomes, RunMeta, Statement, Subroutine};
 use super::run::{perl_truthy, read_db_file, DbFile, Run, DB_FILE};
 use super::structure::{file_digest, Structure};
 use super::uncoverable::{self, outcome_marks, simple_class, Uncoverable};
@@ -94,6 +94,7 @@ struct Fold {
     runs: BTreeMap<String, RunMeta>,
     changed: Vec<String>,
     no_digest: HashSet<String>,
+    names: Names,
 }
 
 const DELETING: &str = "Devel::Cover: Deleting old coverage for changed file ";
@@ -279,7 +280,8 @@ fn fold_db(db: &Path, batch: usize, diag: &mut Diagnostics) -> Result<Fold> {
     // Previously merged runs: no deletions among themselves.
     let main = db.join(DB_FILE);
     if main.exists() {
-        let DbFile { runs } = read_db_file(&main)?;
+        let DbFile { runs, names } = read_db_file(&main)?;
+        fold.names = names;
         diag.runs_read += runs.len();
         let mut runs: Vec<_> = runs
             .into_iter()
@@ -304,6 +306,7 @@ fn fold_db(db: &Path, batch: usize, diag: &mut Diagnostics) -> Result<Fold> {
                     continue;
                 }
             };
+            fold.names = parsed.names;
             let mut runs: Vec<_> = parsed
                 .runs
                 .into_iter()
@@ -356,6 +359,7 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
         return Ok((
             Cover {
                 runs,
+                names: fold.names,
                 ..Default::default()
             },
             diag,
@@ -406,15 +410,8 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
 
     // Structures (validated against the source on disk) and uncoverable
     // comments, for every digest, in parallel.
-    let base = &opts.base;
-    let resolve = |f: &str| -> PathBuf {
-        let p = Path::new(f);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            base.join(p)
-        }
-    };
+    let names = fold.names;
+    let resolve = |f: &str| -> PathBuf { names.path(&opts.base, f) };
     let loaded: Vec<(String, Option<Structure>, Uncoverable, Option<String>)> = digest_order
         .par_iter()
         .map(|digest| {
@@ -505,6 +502,7 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
 
     let mut cover = Cover {
         runs,
+        names,
         ..Default::default()
     };
     cover.collected = fold.collected.into_iter().collect();

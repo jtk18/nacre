@@ -61,11 +61,11 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal
       - name: Install Devel::Cover ${{ matrix.dc }}
         run: |
           cpanm -n --quiet -L ~/perl5 \
-            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7
+            Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
       - name: Choose the JSON backend
@@ -80,6 +80,10 @@ jobs:
           command -v cover
       - run: cargo build --release --locked
       - run: scripts/fixtures.sh
+      - name: Sereal and Storable databases
+        run: |
+          DB_FORMAT=Sereal scripts/fixtures.sh basic premerged multi
+          DB_FORMAT=Storable scripts/fixtures.sh basic premerged multi
       - name: Keep the differences
         if: failure()
         uses: actions/upload-artifact@v7
