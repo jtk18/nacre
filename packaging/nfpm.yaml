@@ -1,0 +1,44 @@
+# The .deb and the .rpm, built by packaging/package.sh with nfpm.
+name: nacre
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: devel
+priority: optional
+maintainer: Jason Kiniry <4175622+jtk18@users.noreply.github.com>
+description: |
+  Fast, drop-in reporting for Perl's Devel::Cover
+  nacre reads the databases Devel::Cover writes and produces the same reports
+  as cover, much faster. It also runs a test suite under Devel::Cover, with
+  several test files per perl process.
+homepage: https://github.com/jtk18/nacre
+license: MIT
+
+# Weak dependencies: reporting needs no perl at all, collecting is often done
+# with a perl that isn't the system's, and RHEL has no Devel::Cover package.
+overrides:
+  deb:
+    recommends: [perl, libdevel-cover-perl, libjson-maybexs-perl]
+  rpm:
+    recommends: [perl-interpreter, "perl(Devel::Cover)", "perl(JSON::MaybeXS)"]
+
+contents:
+  - src: ${STAGE}/nacre
+    expand: true
+    dst: /usr/bin/nacre
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/copyright
+    expand: true
+    dst: /usr/share/doc/nacre/copyright
+    file_info: { mode: 0644 }
+    packager: deb
+  - src: ${STAGE}/copyright
+    expand: true
+    dst: /usr/share/licenses/nacre/LICENSE
+    type: license
+    file_info: { mode: 0644 }
+    packager: rpm
+
+rpm:
+  group: Development/Tools

@@ -308,7 +308,7 @@ pub fn gmtime(t: f64) -> String {
 pub fn localtime(t: i64) -> String {
     // SAFETY: localtime_r only writes the struct it is given.
     let offset = unsafe {
-        let t = t as libc::time_t;
+        let t = t as _; // time_t, a name libc deprecates on musl
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         tm.tm_gmtoff

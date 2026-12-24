@@ -20,6 +20,11 @@ use opts::{
     Command, DeleteArgs, GcovWhen, MergeArgs, Opts, ReportArgs, ReportCmd, RunArgs, TestArgs,
 };
 
+// musl's own allocator makes every thread wait for one lock.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let opts = Opts::parse_from(cover_compat(std::env::args().collect()));
     let result = match opts.command {

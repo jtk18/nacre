@@ -33,6 +33,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = "3"
 
+# musl's own allocator makes nacre 8x slower: its threads all wait for one lock
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

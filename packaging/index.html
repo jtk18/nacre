@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>nacre packages</title>
+<style>
+  :root { color-scheme: light dark }
+  body { font: 1rem/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem }
+  pre { overflow-x: auto; padding: .75rem 1rem; border: 1px solid; border-radius: 4px }
+  code { overflow-wrap: anywhere }
+</style>
+<h1>nacre packages</h1>
+<p><a href="https://github.com/jtk18/nacre">nacre</a> is fast, drop-in
+reporting for Perl's Devel::Cover. These packages are for x86-64 and arm64.</p>
+<h2>Debian and Ubuntu</h2>
+<pre>sudo curl -fsSL --create-dirs -o /etc/apt/keyrings/nacre.asc @URL@/nacre.asc
+sudo curl -fsSL -o /etc/apt/sources.list.d/nacre.sources @URL@/nacre.sources
+sudo apt update
+sudo apt install nacre</pre>
+<h2>Fedora, RHEL, Rocky and Alma</h2>
+<pre>sudo curl -fsSL -o /etc/yum.repos.d/nacre.repo @URL@/nacre.repo
+sudo dnf install nacre</pre>
+<h2>Devel::Cover</h2>
+<p>Reports need only nacre. <code>nacre test</code> also needs Devel::Cover and
+JSON::MaybeXS. Debian, Ubuntu and Fedora normally install them along with nacre.
+On RHEL and its relatives, or for a perl of your own, install them from CPAN:</p>
+<pre>cpanm Devel::Cover JSON::MaybeXS</pre>
+<h2>Signing key</h2>
+<p>The repositories and the .rpm files are signed with <a href="nacre.asc">this key</a>:<br>
+<code>@FINGERPRINT@</code></p>
+<p>Older versions are on the
+<a href="https://github.com/jtk18/nacre/releases">releases page</a>.</p>
+</html>
