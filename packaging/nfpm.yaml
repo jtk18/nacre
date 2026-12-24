@@ -15,13 +15,35 @@ description: |
 homepage: https://github.com/jtk18/nacre
 license: MIT
 
-# Weak dependencies: reporting needs no perl at all, collecting is often done
-# with a perl that isn't the system's, and RHEL has no Devel::Cover package.
+# What collecting coverage takes, as Recommends: apt and dnf install them by
+# default, but do without them where they can't be had or aren't wanted.
+# Reporting needs no perl at all, many suites run with a perl that isn't the
+# system's, and RHEL has Devel::Cover only in EPEL, so with Requires nacre
+# couldn't be installed there without it.
 overrides:
   deb:
+    # perl has all of its core modules; perl-base, always there, doesn't
     recommends: [perl, libdevel-cover-perl, libjson-maybexs-perl]
+    # for XS code, with cover -test
+    suggests: [gcc, make]
   rpm:
-    recommends: [perl-interpreter, "perl(Devel::Cover)", "perl(JSON::MaybeXS)"]
+    # Fedora and RHEL package the core modules one by one. These are all that
+    # perl/lib uses; test-install.sh checks.
+    recommends:
+      - perl-interpreter
+      - perl(Devel::Cover)
+      - perl(JSON::MaybeXS)
+      - perl(B::Deparse)
+      - perl(Cwd)
+      - perl(File::Copy)
+      - perl(File::Path)
+      - perl(File::Spec)
+      - perl(File::Temp)
+      - perl(IO::Handle)
+      - perl(JSON::PP)
+      - perl(POSIX)
+      - perl(Time::HiRes)
+    suggests: [gcc, make]
 
 contents:
   - src: ${STAGE}/nacre

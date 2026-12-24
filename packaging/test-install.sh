@@ -43,15 +43,33 @@ nacre report --json --db /tmp/db --outputdir /tmp/out >/dev/null
 [[ -s /tmp/out/cover.json ]]
 echo "report: ok"
 
-# And collecting, with the distribution's own Devel::Cover. RHEL has none.
+# And collecting, with the distribution's own Devel::Cover, which must have
+# come along with nacre. RHEL's is in EPEL; without, nacre still installs.
 if [[ ${PLATFORM_ID:-} == platform:el* ]]; then
-  echo "test: skipped, no Devel::Cover package"
-else
-  perl -MJSON::MaybeXS -MDevel::Cover::DB -e 'print "Devel::Cover $Devel::Cover::DB::VERSION\n"'
-  mkdir -p /tmp/dist/lib /tmp/dist/t
-  cd /tmp/dist
-  printf 'package One;\nsub f { $_[0] ? 1 : 2 }\n1;\n' >lib/One.pm
-  printf 'use Test::More tests => 1;\nuse One;\nis One::f(1), 1;\n' >t/one.t
-  nacre test -I lib t/one.t
-  echo "test: ok"
+  quiet dnf -y remove nacre
+  quiet dnf -y install epel-release dnf-plugins-core
+  quiet dnf config-manager --set-enabled "$([[ $VERSION_ID == 8* ]] && echo powertools || echo crb)"
+  quiet dnf -y install nacre
 fi
+perl -MDevel::Cover::DB -e 'print "Devel::Cover $Devel::Cover::DB::VERSION\n"'
+# All that nacre's modules load, but for Sonar's, which no distribution has
+modules=$(grep -rhoE --exclude=SonarOut.pm '^ *(use|require) +[A-Z][A-Za-z0-9:]+' \
+  "$repo/perl/lib" | sed -E 's/.* //' | grep -v '^Devel::' | sort -u)
+for m in JSON::MaybeXS $modules; do perl -e "require $m"; done
+echo "modules: ok"
+
+mkdir -p /tmp/dist/lib /tmp/dist/t
+cd /tmp/dist
+printf 'package One;\nsub f { $_[0] ? 1 : 2 }\n1;\n' >lib/One.pm
+# no Test::More: that is for the tests of a distribution to require
+for t in one two three; do
+  printf 'use One;\nprint "1..1\\n", One::f(1) == 1 ? "" : "not ", "ok 1\\n";\n' >t/$t.t
+done
+for how in "" "--batch 3 -j 1"; do
+  nacre test -l $how --report json >/tmp/log 2>&1 || { cat /tmp/log; exit 1; }
+  perl -MJSON::PP -0777 -ne '
+    my $s = decode_json($_)->{summary}{"lib/One.pm"} or die "lib/One.pm is not covered\n";
+    my ($st, $br) = map $s->{$_}{percentage}, qw(statement branch);
+    $st == 100 && $br == 50 or die "statement $st, branch $br\n"' cover_db/cover.json
+done
+echo "test: ok"

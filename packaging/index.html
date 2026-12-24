@@ -22,9 +22,12 @@ sudo apt install nacre</pre>
 sudo dnf install nacre</pre>
 <h2>Devel::Cover</h2>
 <p>Reports need only nacre. <code>nacre test</code> also needs Devel::Cover and
-JSON::MaybeXS. Debian, Ubuntu and Fedora normally install them along with nacre.
-On RHEL and its relatives, or for a perl of your own, install them from CPAN:</p>
-<pre>cpanm Devel::Cover JSON::MaybeXS</pre>
+JSON::MaybeXS, which apt and dnf normally install along with it. On RHEL and
+its relatives they are in <a href="https://docs.fedoraproject.org/en-US/epel/">EPEL</a>;
+if you add that after nacre:</p>
+<pre>sudo dnf install 'perl(Devel::Cover)' 'perl(JSON::MaybeXS)'</pre>
+<p>For a perl of your own, install them from CPAN:
+<code>cpanm Devel::Cover JSON::MaybeXS</code></p>
 <h2>Signing key</h2>
 <p>The repositories and the .rpm files are signed with <a href="nacre.asc">this key</a>:<br>
 <code>@FINGERPRINT@</code></p>
