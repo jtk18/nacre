@@ -7,10 +7,11 @@
 and a test runner that makes collecting coverage cheaper.**
 
 nacre reads the databases Devel::Cover writes and produces the same output as
-`cover`, byte for byte. It is typically 10–50x faster on the database of a
-CPAN distribution's test suite, and over 1,000x faster on very large ones. Its test runner runs a suite under Devel::Cover with an exact
+`cover`, byte for byte. It is typically 10–60x faster on the database of a
+CPAN distribution's test suite, and hundreds of times faster on very large
+ones. Its test runner runs a suite under Devel::Cover with an exact
 accelerator and several test files per perl process, which cut the CPU cost of
-collecting coverage by 1.5x to 8x on the CPAN suites measured below.
+collecting coverage by 1.5x to 6x on the CPAN suites measured below.
 
 > *Nacre* (NAY-kər), mother of pearl: the strong, iridescent material some
 > molluscs build their shells and pearls from.
@@ -22,8 +23,8 @@ Devel::Cover is how Perl measures coverage. It has two slow halves:
 
 - **Reporting.** `cover` merges the runs of every test process in
   single-threaded Perl, and its time grows roughly with the square of the
-  number of runs. 5,500 runs of Mojolicious's suite take it 13 minutes and
-  4 GB. nacre does the same in 0.7 seconds and 241 MB.
+  number of runs. 5,500 runs of Mojolicious's suite take it 6 minutes and
+  4 GB. nacre does the same in 0.6 seconds and 243 MB.
 - **Collection.** When a test process exits, Devel::Cover walks every sub it
   loaded with B::Deparse to find the statements and branches. For most suites
   that walk is most of the run, and it is paid again in every test process.
@@ -46,16 +47,16 @@ Type-Tiny's and Mojolicious's real databases, with their runs replicated
 
 | runs | `cover` | `cover` peak RSS | nacre | nacre peak RSS | speedup |
 |-----:|--------:|-----------------:|------:|---------------:|--------:|
-| 375 (Type-Tiny ×1) | 1.83s | 150 MB | 0.030s | 68 MB | 61× |
-| 750 | 3.06s | 270 MB | 0.050s | 80 MB | 61× |
-| 1,875 | 10.02s | 634 MB | 0.110s | 103 MB | 91× |
-| 3,750 | 33.52s | 1,239 MB | 0.200s | 118 MB | 168× |
-| 7,500 | 144.73s | 2,450 MB | 0.360s | 136 MB | 402× |
-| 110 (Mojolicious ×1) | 1.35s | 114 MB | 0.040s | 66 MB | 34× |
-| 550 | 5.93s | 453 MB | 0.100s | 188 MB | 59× |
-| 1,100 | 17.73s | 875 MB | 0.160s | 195 MB | 111× |
-| 2,200 | 68.74s | 1,719 MB | 0.290s | 227 MB | 237× |
-| 5,500 | 781.74s | 4,258 MB | 0.690s | 241 MB | 1,133× |
+| 375 (Type-Tiny ×1) | 1.89s | 150 MB | 0.030s | 69 MB | 63× |
+| 750 | 3.10s | 271 MB | 0.050s | 80 MB | 62× |
+| 1,875 | 8.42s | 633 MB | 0.100s | 105 MB | 84× |
+| 3,750 | 25.42s | 1,239 MB | 0.170s | 119 MB | 150× |
+| 7,500 | 98.08s | 2,450 MB | 0.320s | 136 MB | 306× |
+| 110 (Mojolicious ×1) | 1.24s | 114 MB | 0.030s | 66 MB | 41× |
+| 550 | 5.54s | 453 MB | 0.090s | 189 MB | 62× |
+| 1,100 | 15.42s | 875 MB | 0.140s | 196 MB | 110× |
+| 2,200 | 53.20s | 1,720 MB | 0.270s | 227 MB | 197× |
+| 5,500 | 354.22s | 4,256 MB | 0.590s | 243 MB | 600× |
 
 `cover`'s time grows roughly with the square of the number of runs. nacre's
 grows linearly, and its memory stays nearly flat.
@@ -68,11 +69,11 @@ does.
 
 | suite | tests | one process per test | + accelerator | batches of ≤ 20 | batches + accelerator |
 |---|---:|---:|---:|---:|---:|
-| Type-Tiny | 375 | 15.5 / 218 | 15.4 / 219 | 5.5 / 49 | **5.3 / 47** |
-| Template-Toolkit | 160 | 22.2 / 303 | 12.3 / 162 | 10.9 / 71 | **9.2 / 38** |
-| Mojolicious | 109 | 12.0 / 150 | 12.0 / 150 | 10.7 / 64 | **10.7 / 63** |
-| PPI | 71 | 11.6 / 108 | 11.6 / 110 | 12.8 / 71 | **12.9 / 71** |
-| Moo | 71 | 1.5 / 20 | 1.5 / 20 | 1.0 / 10 | **1.0 / 10** |
+| Type-Tiny | 375 | 17.5 / 227 | 17.1 / 222 | 9.0 / 59 | **8.7 / 57** |
+| Template-Toolkit | 160 | 28.6 / 321 | 18.0 / 169 | 16.7 / 88 | **13.8 / 52** |
+| Mojolicious | 109 | 11.8 / 147 | 12.1 / 151 | 10.5 / 68 | **10.4 / 67** |
+| PPI | 71 | 10.7 / 107 | 10.9 / 110 | 11.4 / 68 | **11.3 / 68** |
+| Moo | 71 | 1.5 / 20 | 1.5 / 21 | 1.1 / 11 | **1.1 / 11** |
 
 - **The accelerator** (`Devel::Nacre::Accel`) removes one B::Deparse hotspot
   from Devel::Cover's end-of-process walk. It halves Template-Toolkit's run

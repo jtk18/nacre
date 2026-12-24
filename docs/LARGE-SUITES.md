@@ -74,11 +74,11 @@ seconds):
 
 | suite | tests | one process per test | + accelerator | `--batch 20` | `--batch 20` + accelerator |
 |---|---|---|---|---|---|
-| Type-Tiny | 375 | 15.5 / 218 | 15.4 / 219 | 5.5 / 49 | 5.3 / 47 |
-| Template-Toolkit | 160 | 22.2 / 303 | 12.3 / 162 | 10.9 / 71 | 9.2 / 38 |
-| Mojolicious | 109 | 12.0 / 150 | 12.0 / 150 | 10.7 / 64 | 10.7 / 63 |
-| PPI | 71 | 11.6 / 108 | 11.6 / 110 | 12.8 / 71 | 12.9 / 71 |
-| Moo | 71 | 1.5 / 20 | 1.5 / 20 | 1.0 / 10 | 1.0 / 10 |
+| Type-Tiny | 375 | 17.5 / 227 | 17.1 / 222 | 9.0 / 59 | 8.7 / 57 |
+| Template-Toolkit | 160 | 28.6 / 321 | 18.0 / 169 | 16.7 / 88 | 13.8 / 52 |
+| Mojolicious | 109 | 11.8 / 147 | 12.1 / 151 | 10.5 / 68 | 10.4 / 67 |
+| PPI | 71 | 10.7 / 107 | 10.9 / 110 | 11.4 / 68 | 11.3 / 68 |
+| Moo | 71 | 1.5 / 20 | 1.5 / 21 | 1.1 / 11 | 1.1 / 11 |
 
 These suites are too small to keep 15 processes busy, so their wall time
 is set by their slowest test file (PPI's takes 10–12 s, Mojolicious's
@@ -100,8 +100,8 @@ Between tests the multiplexer puts back what it can:
 * `%ENV` is restored, except for what a module set when the test loaded it
   (a test library that chooses the database, say): the module stays loaded,
   so nothing would set it again for the next test. nacre takes a variable
-  for the module's if the test loaded a new module and doesn't assign the
-  variable itself;
+  for the module's if the test loaded a new module, doesn't assign the
+  variable itself, and isn't named in it;
 * `%SIG`, `@INC`, `@ARGV`, `$0`, the working directory, umask, the
   standard handles (untied, if the test tied them), pending alarms and the
   usual punctuation variables are restored, and `DATA` is closed;
@@ -148,7 +148,7 @@ in a new one:
 
 A suite in which every test does that gets a process per test, and no gain
 from `--batch`. nacre says how many tests ended their process; `-v` lists
-them with the reason. On the CPAN suites it is 9 of Type-Tiny's 375, 4 of
+them with the reason. On the CPAN suites it is 9 of Type-Tiny's 375, 3 of
 Mojolicious's 109, 1 of PPI's 71, and none of Moo's.
 
 When a test kills its process (`exec`, a crash, an unhandled `alarm`), the
@@ -181,9 +181,9 @@ On the CPAN suites in the corpus, under coverage, `--batch 20 -j 15`
 |---|---|---|---|
 | Moo | 71 | 2 | yes |
 | Mojolicious | 109 | 2 | yes |
-| PPI | 71 | 1 | yes |
+| PPI | 71 | 0–1 | yes |
 | Template-Toolkit | 160 | 1–2 | yes |
-| Type-Tiny | 375 | 13 (7 with its one destructive test `--alone`) | yes |
+| Type-Tiny | 375 | 13–14 (7 with its one destructive test `--alone`) | yes |
 
 Which tests show up depends on what else is in their batch, so the list
 changes with `--batch`, `-j` and the isolation file. Retrying costs a

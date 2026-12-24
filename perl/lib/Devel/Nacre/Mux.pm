@@ -51,7 +51,8 @@ package Devel::Nacre::Mux;
 #     of its own, lets Devel::Cover record what the test ran);
 #   * %ENV is put back, except for what modules set as they were loaded,
 #     as far as that can be told: they stay loaded, so no later test would
-#     have it set again (think of a test library choosing the database);
+#     have it set again (think of a test library choosing the database).
+#     What names the test file goes, for it is not true of the next one;
 #   * @INC, %SIG, $0, @ARGV, the working directory, umask, $/, $\, $,,
 #     $", $;, $^W, pending alarms, STDIN/STDOUT/STDERR (untied, if the test
 #     tied them) and the selected handle are put back after each test, and
@@ -364,9 +365,11 @@ sub _others_handler {
 }
 
 # Environment variables that changed while the test ran and that it doesn't
-# set itself, by the look of it.
+# set itself, by the look of it. Not one that names the test, though: a
+# module sets that for each script that uses it (Mojolicious::Lite's
+# $ENV{MOJO_EXE} ||= caller's file), and the next test is another one.
 sub _others_env {
-  my ($src, $before) = @_;
+  my ($file, $src, $before) = @_;
   # what it localises is back already
   $src =~ s/\blocal\s*\(?\s*[\$\@%]ENV\b//g;
   return if $src =~ /%ENV\s*=[^~=]|\@ENV\s*\{|\\\s*%ENV/;
@@ -374,6 +377,7 @@ sub _others_env {
   for my $k (keys %{ { %$before, %ENV } }) {
     my ($old, $new) = ($before->{$k}, $ENV{$k});
     next if defined $old ? defined $new && $old eq $new : !defined $new;
+    next if defined $new && index($new, $file) >= 0;
     my $var = qr/\$ENV\s*\{\s*(["']?)\Q$k\E\1\s*\}/;
     next if $src =~ m{$var\s*(?:\|\||//|&&|[.+x])?=(?![=~])}
       || $src =~ /\bdelete\b[^;]*?$var/;
@@ -626,7 +630,7 @@ sub _run_one {
   select STDOUT;
   STDOUT->autoflush(1);
   STDERR->autoflush(1);
-  my @env = grep({ !exists $inc_before{$_} } keys %INC) ? _others_env($src, \%env_before) : ();
+  my @env = grep({ !exists $inc_before{$_} } keys %INC) ? _others_env($file, $src, \%env_before) : ();
   ($exit, $secs, @env)
 }
 

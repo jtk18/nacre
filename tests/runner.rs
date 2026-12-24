@@ -299,6 +299,26 @@ fn a_batch_keeps_what_modules_set_up() {
     }
 }
 
+/// What a module sets for the script that uses it is not true of the next
+/// one: Mojolicious::Lite keeps the script's name in $ENV{MOJO_EXE}, and
+/// looks for its configuration beside it.
+#[test]
+fn a_batch_forgets_which_test_it_was() {
+    let test = "use lib '.'; use Lite;
+        print qq{1..1\n}, $ENV{LITE_EXE} eq __FILE__ ? '' : 'not ', qq{ok 1\n};";
+    let dir = dist(&[("a.t", test), ("b.t", test), ("c.t", test)]);
+    fs::write(
+        dir.path().join("Lite.pm"),
+        "package Lite; sub import { $ENV{LITE_EXE} ||= (caller)[1] } 1;",
+    )
+    .unwrap();
+    let o = nacre(dir.path(), &["test", "--no-cover", "-j1", "--batch", "20"])
+        .output()
+        .unwrap();
+    let out = text(&o);
+    assert!(o.status.success() && !out.contains("in a batch"), "{out}");
+}
+
 /// A module's END block that fails the process fails a test of the batch.
 #[test]
 fn a_batch_that_exits_with_an_error_is_not_ok() {
