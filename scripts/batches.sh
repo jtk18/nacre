@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Does a batch report what ran, and only that? Every test calls one sub of a
+# module and replaces some others, so the processes, which end together, all
+# know different subs of it. Devel::Cover numbers them in each process; see
+# src/nacre/cover/parts.rs.
+#
+# Then: does `nacre test` measure what `prove` and `cover` do, test files and
+# all, and nothing of nacre's own? And can `cover` go on with a database that
+# nacre has reported on?
+#
+#   scripts/batches.sh [rounds]
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NACRE=${NACRE:-$ROOT/target/release/nacre}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nacre-batches.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/lib" "$WORK/t"
+cd "$WORK"
+perl -e '
+  open my $m, ">", "lib/M.pm"; print $m "package M;\n";
+  # odd ones are never called
+  print $m "sub s$_ {\n  my \$x = shift;\n", "  \$x++;\n" x ($_ % 7), "  return \$x || $_;\n}\n"
+    for 1 .. 60;
+  print $m "1\n"; close $m;
+  for my $t (1 .. 24) {
+    open my $f, ">", sprintf "t/%02d.t", $t;
+    my $call = 2 * $t;
+    my @gone = grep $_ % 2 || $_ > 48, map { 1 + ($t * 7 + $_ * 5) % 60 } 1 .. 6;
+    print $f "use Test::More tests => 1; use M;\n",
+      "{ no warnings; ", (map "*M::s$_ = sub { 0 }; ", @gone), "}\n",
+      "ok M::s$call(1);\n";
+  }'
+for ((i = 1; i <= ${1:-5}; i++)); do
+  for how in "--batch 3" "--batch 3 --runner 'for t; do perl \$NACRE_PERL_SWITCHES \"\$t\" || exit; done'"; do
+    eval "$NACRE test -l -j8 $how --no-summary" >out 2>&1 || { cat out; exit 1; }
+    "$NACRE" cover -report json -silent >/dev/null
+    perl -MJSON::PP -e '
+      # line of each sub, from the source: what must be covered on it
+      my (%want, $n); open my $s, "<", "lib/M.pm";
+      while (<$s>) { $n = $1 if /^sub s(\d+)/; $want{$.} = $n % 2 == 0 && $n <= 48 if /my \$x|return/ }
+      my ($st) = grep { ($_->{file} // "") =~ /M\.pm$/ } map { local (@ARGV, $/) = $_; decode_json(<>) }
+        grep !/lock$/, glob "cover_db/structure/*";
+      my @sum;
+      for (glob "cover_db/runs/*/cover.14") {
+        my $j = do { local (@ARGV, $/) = $_; decode_json(<>) };
+        for my $r (values %{ $j->{runs} }) {
+          my ($c) = map $r->{count}{$_}{statement}, grep /M\.pm$/, keys %{ $r->{count} };
+          $sum[$_] += $c->[$_] // 0 for 0 .. $#$c;
+        }
+      }
+      my (%got, @bad); $got{ $st->{statement}[$_] } += $sum[$_] // 0 for 0 .. $#{ $st->{statement} };
+      for (sort { $a <=> $b } keys %want) {
+        push @bad, "line $_ " . ($want{$_} ? "ran" : "never ran") . ": count " . ($got{$_} // "none")
+          if !!$want{$_} ne !!$got{$_};
+      }
+      print "$_\n" for @bad; exit !!@bad' || { echo "batches: FAILED ($how, round $i)"; exit 1; }
+  done
+done
+
+mkdir -p "$WORK/plain/lib" "$WORK/plain/t" "$WORK/plain/tmp"
+cd "$WORK/plain"
+cat >lib/P.pm <<'EOF'
+package P;
+sub f { $_[0] ? 1 : 2 }
+sub never { 3 }
+1;
+EOF
+for t in a b c d e f g h; do
+  # different, or Devel::Cover takes them for one file
+  echo "use Test::More tests => 1; use P; sub $t { P::f(1) } is $t(), 1;" >"t/$t.t"
+done
+summary() {
+  perl -MJSON::PP -e '
+    local (@ARGV, $/) = "cover_db/cover.json"; my $s = decode_json(<>)->{summary};
+    for my $f (sort keys %$s) {
+      delete $s->{$f}{time};
+      print "$f: ", JSON::PP->new->canonical->encode($s->{$f}), "\n";
+    }'
+}
+DEVEL_COVER_DB_FORMAT=JSON HARNESS_PERL_SWITCHES=-MDevel::Cover=-silent,1 prove -l t >out 2>&1 ||
+  { cat out; exit 1; }
+DEVEL_COVER_DB_FORMAT=JSON cover -report json -silent >/dev/null
+summary >want
+for how in "--no-accel" "" "--check-accel" "--batch 4"; do
+  for tmp in "${TMPDIR:-/tmp}" "$PWD/tmp"; do
+    # shellcheck disable=SC2086
+    TMPDIR=$tmp "$NACRE" test -l -j2 $how --report json t >out 2>&1 || { cat out; exit 1; }
+    summary >got
+    # a batch doesn't measure the top level of test files
+    case $how in
+      --batch*) grep '^lib' want >want1; grep '^lib' got >got1; ! grep Nacre got ;;
+      *) cp want want1; cp got got1 ;;
+    esac && diff want1 got1 ||
+      { echo "batches: FAILED (nacre test $how, TMPDIR=$tmp: not what prove and cover say)"; exit 1; }
+  done
+done
+
+# A database with a report of nacre's in it is still one to `cover`, whatever
+# its format: same results, and it can be deleted.
+for format in JSON Storable Sereal; do
+  export DEVEL_COVER_DB_FORMAT=$format
+  if [ $format = Sereal ] && ! perl -MSereal::Decoder -MSereal::Encoder -e1 2>/dev/null; then continue; fi
+  rm -rf cover_db copy
+  HARNESS_PERL_SWITCHES=-MDevel::Cover=-silent,1 prove -l t >out 2>&1 || { cat out; exit 1; }
+  cp -R cover_db copy
+  "$NACRE" report --report html >/dev/null
+  cover -report json -silent copy >out 2>&1
+  cover -report json -silent >>out 2>&1
+  cmp copy/cover.json cover_db/cover.json || { cat out; echo "batches: FAILED (cover after nacre, $format)"; exit 1; }
+  for report in html json; do
+    rm -rf cover_db; cp -R copy cover_db; rm cover_db/cover.14 cover_db/cover.json
+    HARNESS_PERL_SWITCHES=-MDevel::Cover=-silent,1 prove -l t/a.t >out 2>&1
+    "$NACRE" cover -report "$report" >/dev/null
+    cover -delete >out 2>&1
+    [ ! -e cover_db ] || { cat out; echo "batches: FAILED (cover -delete after nacre, $format)"; exit 1; }
+  done
+done
+echo "batches: ok"

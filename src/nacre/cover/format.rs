@@ -19,6 +19,19 @@ pub enum Format {
     Storable,
 }
 
+impl Format {
+    /// A database without runs: `{runs => {}}`.
+    pub fn empty_db(self) -> &'static [u8] {
+        match self {
+            Format::Json => br#"{"runs":{}}"#,
+            // version 3, which every Sereal decoder since 2015 reads
+            Format::Sereal => b"=\xF3rl\x03\0\x51\x64runs\x50",
+            // as nstore writes it
+            Format::Storable => b"pst0\x05\x0b\x03\0\0\0\x01\x04\x03\0\0\0\0\0\0\0\x04runs",
+        }
+    }
+}
+
 /// Which format `bytes` are in, or None if it is none of them. An empty
 /// file counts as JSON, whose parser then reports it.
 pub fn detect(bytes: &[u8]) -> Option<Format> {
@@ -322,6 +335,15 @@ fn storable_item(r: &mut Reader, seen: &mut Vec<Value>, depth: usize) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_databases() {
+        for f in [Format::Json, Format::Sereal, Format::Storable] {
+            assert_eq!(detect(f.empty_db()), Some(f));
+            let v: Value = parse(f.empty_db(), Path::new("x")).unwrap();
+            assert_eq!(v, serde_json::json!({"runs": {}}));
+        }
+    }
     use serde_json::json;
 
     fn p(b: &[u8]) -> Result<Value> {

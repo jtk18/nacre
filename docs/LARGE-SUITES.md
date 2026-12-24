@@ -46,7 +46,10 @@ In `--out`:
 * `report/`: the `cover` and `nacre cover` outputs being compared, and
   `sonar-summary.txt`.
 
-`nacre compare` exits 1 if the check or the report step found a difference.
+`nacre compare` exits 1 if the check or the report step found a difference,
+or if the check got no result from any process. Where the accelerator is off
+(it only works with the B::Deparse of perl 5.34), there is nothing to check,
+and the report says so.
 
 ## Batching: `--batch N`
 
@@ -94,7 +97,12 @@ Between tests the multiplexer puts back what it can:
 * the test's END blocks run when it finishes;
 * `exit`, `die` and `POSIX::_exit` end the test, not the batch, including
   an `exit` during compilation (`use Test::More skip_all => ...`);
-* `%ENV`, `%SIG`, `@INC`, `@ARGV`, `$0`, the working directory, umask, the
+* `%ENV` is restored, except for what a module set when the test loaded it
+  (a test library that chooses the database, say): the module stays loaded,
+  so nothing would set it again for the next test. nacre takes a variable
+  for the module's if the test loaded a new module and doesn't assign the
+  variable itself;
+* `%SIG`, `@INC`, `@ARGV`, `$0`, the working directory, umask, the
   standard handles (untied, if the test tied them), pending alarms and the
   usual punctuation variables are restored, and `DATA` is closed;
 * Test::Builder/Test2 state is reset, FindBin recomputed, and `DATA` after
@@ -127,6 +135,27 @@ nacre compare --batch 50 --mux-hook MyApp::NacreHook ...
 Both methods are optional. They run in the batch's process, around each
 test; an exception is printed and otherwise ignored.
 
+**Ending a process early.** Some things can only be had again by loading a
+module or script again. When a test leaves one behind, its process ends as
+it would have ended after that test alone, and the rest of the batch goes on
+in a new one:
+* a `__WARN__`, `__DIE__` or signal handler that a module installed
+  (Test::Warnings and Test::NoWarnings do), without which later tests would
+  pass whatever they warn about;
+* code from another file that would have to go with what the test added: a
+  script it loaded with `require "./bin/tool.pl"`, or a module whose package
+  it reopened to replace a sub.
+
+A suite in which every test does that gets a process per test, and no gain
+from `--batch`. nacre says how many tests ended their process; `-v` lists
+them with the reason. On the CPAN suites it is 9 of Type-Tiny's 375, 4 of
+Mojolicious's 109, 1 of PPI's 71, and none of Moo's.
+
+When a test kills its process (`exec`, a crash, an unhandled `alarm`), the
+tests that had finished in it are run again too, as their coverage is gone.
+When a process fails after all its tests (a module's END block sets `$?`),
+all of them are run again on their own, to find out whose fault it was.
+
 It cannot undo these:
 * modules loaded by one test are loaded for the next;
 * changes to packages that existed before the test (monkey-patching,
@@ -142,7 +171,8 @@ Tests that check that something is *not* loaded fail in any shared process.
 own, and that result is the one that counts. If it passes alone it is
 reported as *batch-sensitive*. `--write-isolation FILE` (or
 `batch-sensitive.isolation` from `nacre compare`) lists those tests as
-`alone` lines, ready for `--isolation`. `--no-retry` turns retrying off.
+`alone` lines, ready for `--isolation`. It adds to FILE, so that can be the
+file `--isolation` reads. `--no-retry` turns retrying off.
 
 On the CPAN suites in the corpus, under coverage, `--batch 20 -j 15`
 (batches shrunk to 3–13 tests, see above):
@@ -175,12 +205,27 @@ Batching changes what Devel::Cover sees, the same way for every step:
   something isn't loaded yet may not run at all;
 * Devel::Cover never measures the file-scope statements of files loaded
   with `do` or `require`, and a batch loads each test file that way. So
-  the test files' own top-level lines go unmeasured. The code under test
-  is unaffected, but leave `t/` out of the report
-  (`--cover-options +ignore,^t/`);
-* structure is per process. Subs that only exist in some processes
-  (generated at run time) are found where they exist, so totals can differ
-  slightly from an unbatched run.
+  the test files' own top-level lines go unmeasured: leave `t/` out of the
+  report (`--cover-options +ignore,^t/`). The same goes for the top-level
+  lines of modules and scripts that tests load, batched or not;
+* a sub that a test replaces (`*Foo::bar = sub {...}`) stays replaced for
+  the rest of the batch, and Devel::Cover can't see the original any more:
+  what ran in it before is not recorded in that process;
+* a test that fails in a batch is rerun on its own, and both runs count.
+
+So totals can differ from an unbatched run: by up to two points on the CPAN
+suites tried, in either direction, and by more if tests replace many subs. When a number has to be comparable (a
+coverage gate, say), always collect it the same way.
+
+Each process of a batched run (or of a `--runner`) writes a database of its
+own, in `nacre-parts` inside the database, and nacre puts them together at
+the end. Several runs may add to one database at the same time, with
+`--keep-db`. Processes that share one, as Devel::Cover has them do, number a
+file's statements differently when they know different subs of it, and the
+last one to finish decides which numbers count: code that never ran could
+then be reported as covered. Until the end of the run this takes disk space
+for a structure of every file in every process: for PPI (93 files) 0.5 MB
+per process.
 
 ## Your own multiplexer: `--runner`
 
@@ -194,8 +239,8 @@ For each batch nacre runs `sh -c CMD nacre-batch FILE...`, in the
 project's top directory, with:
 
 * `$NACRE_PERL_SWITCHES` (also in `$HARNESS_PERL_SWITCHES`): the perl
-  switches for the step: `-I...`, `-MDevel::Cover=-db,...`, and the
-  accelerator's or the check's `-I/-M` switches. Put them on the command
+  switches for the step: `-I...` and one `-M...` that loads Devel::Cover
+  and nacre's additions to it. Put them on the command
   line of every perl that runs tests, since that is where coverage is
   collected. A runner built on TAP::Harness or prove picks up
   `$HARNESS_PERL_SWITCHES` by itself.
@@ -236,7 +281,7 @@ Patterns match test paths as given, with or without a leading `./`.
 | `--tmpdir-per-job` | an empty `TMPDIR` per process, removed afterwards |
 | `--mux-hook MODULE` | your `before_test`/`after_test` reset hooks (see Batching) |
 | `--no-retry` | don't rerun tests that fail in a batch |
-| `--write-isolation FILE` | (`nacre test`) write the batch-sensitive tests as `alone` lines |
+| `--write-isolation FILE` | (`nacre test`) add the batch-sensitive tests as `alone` lines |
 | `-j N` | processes at a time (default: CPUs) |
 | `-l`, `-b`, `-I DIR` | as for prove (passed to perl as absolute paths) |
 | `--cover-options OPTS` | more Devel::Cover options, e.g. `+ignore,^t/` |

@@ -24,8 +24,8 @@ pub enum Command {
     Report(ReportCmd),
     /// Merge runs/ into cover.14, as `cover` does before reporting.
     Merge(MergeArgs),
-    /// Delete databases, as `cover -delete` does. A directory that holds
-    /// anything but a Devel::Cover database is left alone.
+    /// Delete databases and the reports in them, as `cover -delete` does.
+    /// Anything else in the directory is left alone.
     Delete(DeleteArgs),
     /// Measure and check a suite end to end: run it under Devel::Cover with
     /// and without nacre's accelerator, check the accelerator in every
@@ -187,8 +187,8 @@ pub struct ReportArgs {
     /// Don't count covered-but-uncoverable code as an error.
     #[arg(long)]
     pub ignore_covered_err: bool,
-    /// Summarise pod coverage (Devel::Cover does when Pod::Coverage is
-    /// installed where `cover` runs).
+    /// Summarise pod coverage even if the database has none (it is always
+    /// summarised if it has: `-coverage -pod` leaves it out).
     #[arg(long)]
     pub pod: bool,
     #[command(flatten)]
@@ -196,7 +196,8 @@ pub struct ReportArgs {
     /// Width of the summary table (`cover` uses 80 when not on a terminal).
     #[arg(long, default_value_t = 80)]
     pub width: usize,
-    /// Print Devel::Cover-style warnings and timings.
+    /// Print timings and, from `nacre test`, all the output of tests that
+    /// failed (also of those that failed only in a batch).
     #[arg(short, long)]
     pub verbose: bool,
 }
@@ -295,8 +296,8 @@ pub struct RunArgs {
     /// is listed as batch-sensitive (a candidate for --alone).
     #[arg(long)]
     pub no_retry: bool,
-    /// Write the batch-sensitive tests to FILE as `alone` lines, for
-    /// --isolation.
+    /// Add the batch-sensitive tests to FILE as `alone` lines, for
+    /// --isolation. What is in it stays.
     #[arg(long, value_name = "FILE")]
     pub write_isolation: Option<PathBuf>,
     /// Give each process its own empty TMPDIR.

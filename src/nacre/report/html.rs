@@ -21,6 +21,9 @@ use crate::cover::model::{Cover, FileCover, Names};
 use crate::cover::summary::{Counts, Summary};
 use crate::perlfmt::perl_str;
 
+/// Starts the tag by which nacre knows its own pages.
+pub const GENERATOR: &str = r#"<meta name="generator" content="nacre "#;
+
 const CSS: &str = include_str!("assets/nacre.css");
 const JS: &str = include_str!("assets/nacre.js");
 
@@ -78,6 +81,11 @@ struct File<'a> {
 impl File<'_> {
     fn count(&self, status: Status) -> usize {
         self.notes.values().filter(|l| l.status == status).count()
+    }
+    /// Has everything in it been tested? Not if nothing is known about it.
+    fn complete(&self) -> bool {
+        let total = self.counts.and_then(|c| c.get("total"));
+        total.and_then(|c| c.total).unwrap_or(0) > 0 && self.untested() == 0
     }
     fn untested(&self) -> i64 {
         self.counts
@@ -256,7 +264,7 @@ fn page(title: &str, root: &str, class: &str, body: &str) -> String {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="nacre {}">
+{GENERATOR}{}">
 <title>{}</title>
 <link rel="stylesheet" href="{root}nacre.css">
 <script src="{root}nacre.js" defer></script>
@@ -333,6 +341,14 @@ impl Ctx<'_> {
             escape(&self.title),
             lede(percent(get("total")), missed, partial, lines)
         );
+        let unknown = self.files.iter().filter(|f| f.notes.is_empty()).count();
+        if unknown > 0 && lines > 0 {
+            let _ = writeln!(
+                b,
+                "<p class=\"missing\">Nothing is known about {}: changed since the tests ran, or can't be read.</p>",
+                count_of(unknown, "file", "files")
+            );
+        }
         if !self.shown.is_empty() {
             b.push_str("<table class=\"criteria\">\n<caption class=\"sr\">Coverage by kind</caption>\n<tbody>\n");
             for (key, head, means) in &self.shown {
@@ -382,7 +398,7 @@ impl Ctx<'_> {
             b.push_str("<p>No files to report on. Check the --select and --ignore options, and that the tests ran under Devel::Cover.</p>\n");
             return;
         }
-        let complete = self.files.iter().filter(|f| f.untested() == 0).count();
+        let complete = self.files.iter().filter(|f| f.complete()).count();
         let _ = write!(
             b,
             r#"<section>
@@ -417,11 +433,7 @@ impl Ctx<'_> {
             let _ = write!(
                 b,
                 r#"<tr{}><th scope="row"><a href="files/{}"><span class="dir">{}</span>{}</a></th><td><a class="map" href="files/{}" tabindex="-1" aria-hidden="true">{}</a></td><td class="n" data-v="{untested}">{}</td>"#,
-                if untested == 0 {
-                    r#" class="done""#
-                } else {
-                    ""
-                },
+                if f.complete() { r#" class="done""# } else { "" },
                 f.page,
                 breaks(dir),
                 escape(base),

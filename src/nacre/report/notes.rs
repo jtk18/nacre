@@ -79,6 +79,7 @@ fn balanced(s: &str) -> bool {
     }) && depth == 0
 }
 
+const UNCOUNTED: &str = " was never counted as true or false";
 const RAN_ANYWAY: &str = "Marked uncoverable, but the tests do cover it: ";
 
 /// The outcomes to report: those never seen, and those seen although marked
@@ -100,14 +101,14 @@ fn branch(b: &Outcomes, ice: bool, line: &Conditions, notes: &mut Vec<Note>) {
     };
     let truth = |i: usize| (i == 0) == sense;
     // false if its parts may have settled it without Devel::Cover noticing
-    let certain = line.knows(cond) || !short_circuits(cond);
+    let certain = line.settles(cond);
     if missing.len() == o.counts.len() && !(line.was(cond, true) || line.was(cond, false)) {
         add(vec![
             code(cond),
             Text(if certain {
                 " was never evaluated"
             } else {
-                " was never counted as true or false"
+                UNCOUNTED
             }),
         ]);
         return;
@@ -170,13 +171,27 @@ impl<'a> Conditions<'a> {
             .map(|i| &self.list[i])
     }
 
-    fn knows(&self, e: &str) -> bool {
-        self.find(e).is_some() || negated(&normal(e)).is_some_and(|r| self.find(r).is_some())
+    /// Would the counts show every value `e` has had? An operand that settles
+    /// the result is only counted where Devel::Cover lists a condition with
+    /// it, and it doesn't list all of them.
+    fn settles(&self, e: &str) -> bool {
+        let e = normal(e);
+        if !short_circuits(&e) {
+            return true;
+        }
+        match self.find(&e) {
+            // an operand is part of the whole, so this ends
+            Some(c) => [LEFT, RIGHT]
+                .iter()
+                .all(|s| normal(side(c, *s)) != e && self.settles(side(c, *s))),
+            None => negated(&e).is_some_and(|r| self.find(r).is_some() && self.settles(r)),
+        }
     }
 
     /// Whether the counts show `e` to have been true (or false) at least
     /// once. An operand that settles the result is only counted in the
-    /// innermost condition, so look there too.
+    /// innermost condition, so look there too. The right one's value, when it
+    /// has any, is that of the whole.
     fn was(&self, e: &str, truth: bool) -> bool {
         let Some(c) = self.find(e) else {
             return negated(&normal(e))
@@ -184,7 +199,12 @@ impl<'a> Conditions<'a> {
         };
         let hit = |i: usize| c.counts.get(i).is_some_and(|n| *n > 0);
         // an operand is part of the whole, so this ends
-        let left = |t| normal(side(c, LEFT)) != normal(e) && self.was(side(c, LEFT), t);
+        let of = |s, t| normal(side(c, s)) != normal(e) && self.was(side(c, s), t);
+        let left = |t| of(LEFT, t);
+        let three = c.type_.as_deref().is_some_and(|t| t.ends_with("_3"));
+        if three && of(RIGHT, truth) {
+            return true;
+        }
         match (c.type_.as_deref().unwrap_or(""), truth) {
             ("and_2", true) => hit(1),
             ("and_2" | "and_3", false) => hit(0) || hit(1) && c.counts.len() > 2 || left(false),
@@ -228,12 +248,16 @@ fn turned_on(c: &Outcomes, i: usize) -> Option<(bool, &'static str)> {
 const LEFT: bool = false;
 const RIGHT: bool = true;
 
-fn never(is: &'static str) -> &'static str {
-    match is {
-        " defined" => " was never defined",
-        " undefined" => " was never undefined",
-        " true" => " was never true",
-        _ => " was never false",
+fn never(is: &str, certain: bool) -> &'static str {
+    match (is, certain) {
+        (" defined", true) => " was never defined",
+        (" undefined", true) => " was never undefined",
+        (" true", true) => " was never true",
+        (_, true) => " was never false",
+        (" defined", false) => " was never counted as defined",
+        (" undefined", false) => " was never counted as undefined",
+        (" true", false) => " was never counted as true",
+        (_, false) => " was never counted as false",
     }
 }
 
@@ -270,6 +294,10 @@ fn conditions(line: &Conditions, ice: bool, notes: &mut Vec<Note>) {
         .flat_map(|c| [normal(side(c, LEFT)), normal(side(c, RIGHT))])
         .collect();
     let compound = |e: &str| line.find(e).is_some();
+    let reached = |e: &str| match line.settles(e) {
+        true => " was never reached",
+        false => UNCOUNTED,
+    };
     let on_branch = notes.clone();
     let mut add = |note: Note| {
         if !notes.contains(&note) {
@@ -282,12 +310,9 @@ fn conditions(line: &Conditions, ice: bool, notes: &mut Vec<Note>) {
         if o.counts.iter().all(|n| *n == 0) {
             let left = side(c, LEFT);
             if missing.is_empty() {
-            } else if line.was(left, true)
-                || line.was(left, false)
-                || short_circuits(left) && !line.knows(left)
-            {
+            } else if line.was(left, true) || line.was(left, false) || !line.settles(left) {
                 // the left side settled it, and only that was counted
-                add(vec![code(side(c, RIGHT)), Text(" was never reached")]);
+                add(vec![code(side(c, RIGHT)), Text(reached(side(c, RIGHT)))]);
             } else if !operands.contains(expr) {
                 // (as an operand, the note on what it's part of covers it)
                 add(vec![code(expr), Text(" was never evaluated")]);
@@ -347,11 +372,13 @@ fn conditions(line: &Conditions, ice: bool, notes: &mut Vec<Note>) {
                 };
                 let e = side(c, which);
                 if which == RIGHT && unreached {
-                    add(vec![code(e), Text(" was never reached")]);
+                    add(vec![code(e), Text(reached(e))]);
                     break;
                 }
                 if last != Some(i) && !compound(e) {
-                    add(vec![code(e), Text(never(is))]);
+                    // one that Devel::Cover doesn't list may have been
+                    // settled by a part of it without being counted
+                    add(vec![code(e), Text(never(is, line.settles(e)))]);
                 }
             }
         }
@@ -709,5 +736,40 @@ mod tests {
             texts(&l),
             ["Marked uncoverable, but the tests do cover it: `$x` true"]
         );
+    }
+
+    #[test]
+    fn claims_only_what_was_counted() {
+        // `$owner && $active` is no condition of its own to Devel::Cover, so
+        // the times `$owner` made it false aren't counted anywhere
+        let own = "$owner && $active";
+        let l = notes(
+            vec![],
+            vec![
+                cond("$admin", "||", own, "or_3", &[2, 3, 0]),
+                cond(
+                    "$admin || $owner && $active",
+                    "and",
+                    "$enabled",
+                    "and_3",
+                    &[1, 2, 2],
+                ),
+            ],
+            5,
+        );
+        assert_eq!(
+            texts(&l),
+            ["`$owner && $active` was never counted as false"]
+        );
+        // listed, they are
+        let l = notes(
+            vec![],
+            vec![
+                cond("$owner", "&&", "$active", "and_3", &[0, 1, 2]),
+                cond("$admin", "||", own, "or_3", &[2, 2, 1]),
+            ],
+            5,
+        );
+        assert_eq!(texts(&l), ["`$owner` was never false"]);
     }
 }

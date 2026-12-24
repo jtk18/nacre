@@ -76,6 +76,8 @@ jobs:
           command -v cover
       - run: cargo build --release --locked
       - run: scripts/fixtures.sh
+      - name: Batches report what ran
+        run: scripts/batches.sh
       - name: cover -test and gcov
         run: scripts/xs.sh
       - name: Sereal and Storable databases

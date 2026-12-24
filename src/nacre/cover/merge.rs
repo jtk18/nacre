@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -172,6 +172,40 @@ fn remove_runs(files: &[PathBuf], stats: &mut MergeStats) -> Result<()> {
     Ok(())
 }
 
+/// Call before writing a report into the directory of a database. `cover`
+/// merges the runs first, and takes a directory with other files in it for a
+/// database only if it has a cover.14: without one `cover -delete` leaves it
+/// alone, and what was to be deleted counts again next time. nacre leaves the
+/// runs where they are, so it adds a cover.14 without any.
+pub fn allow_reports(db: &Path) -> Result<()> {
+    let path = db.join(DB_FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    let Some(run) = run_files(db)?.into_iter().next() else {
+        return Ok(());
+    };
+    // `cover` reads all of a database in one format
+    let mut start = Vec::new();
+    fs::File::open(&run)
+        .and_then(|f| f.take(64).read_to_end(&mut start))
+        .with_context(|| format!("reading {}", run.display()))?;
+    let Some(format) = detect(&start) else {
+        return Ok(());
+    };
+    // Whole or not at all, and never over one that `cover` or `nacre merge`
+    // has written in the meantime: a link, where the file system has them
+    let tmp = db.join(format!(".{DB_FILE}.nacre.{}", std::process::id()));
+    fs::write(&tmp, format.empty_db()).with_context(|| format!("writing {}", tmp.display()))?;
+    let made = fs::hard_link(&tmp, &path).or_else(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => Ok(()),
+        _ if path.exists() => Ok(()),
+        _ => fs::rename(&tmp, &path),
+    });
+    let _ = fs::remove_file(&tmp);
+    made.with_context(|| format!("creating {}", path.display()))
+}
+
 /// Merge every run directory into `db/cover.14` and delete the merged
 /// directories. With `dry_run`, only report what would happen.
 pub fn merge_runs(db: &Path, dry_run: bool) -> Result<MergeStats> {
@@ -263,7 +297,9 @@ pub fn write_db(db: &Path, extra: &[PathBuf], into: &Path, base: &Path) -> Resul
 /// one: `Devel::Cover::DB::is_valid`. Devel::Cover accepts any file whose
 /// name contains "runs" or "structure"; here it must be that. Reports may be
 /// in there too: `cover` merges the runs into cover.14 before it writes any,
-/// which is how it knows, but nacre leaves them where they are.
+/// which is how it knows, but nacre leaves them where they are. So a report
+/// may also be all there is, when it was written for another database or what
+/// was to follow it never ran.
 pub fn is_valid(db: &Path) -> bool {
     if !db.exists() || db.join(DB_FILE).exists() {
         return true;
@@ -278,32 +314,117 @@ pub fn is_valid(db: &Path) -> bool {
     let Ok(entries) = fs::read_dir(db) else {
         return false;
     };
-    entries.flatten().all(|e| {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        matches!(
-            &*name,
-            "runs" | "structure" | "debuglog" | "digests" | ".AppleDouble"
-        ) || name.ends_with(".lock")
-    })
+    let kinds: Vec<_> = entries.flatten().map(|e| kind(&e.path())).collect();
+    !kinds.contains(&None)
+        && (kinds.contains(&Some(Own::Certain)) || !kinds.contains(&Some(Own::Named)))
 }
 
-/// Delete a database directory. A link to one goes too, as with `cover`.
-pub fn delete_db(db: &Path) -> Result<()> {
-    if db.is_symlink() {
-        for e in fs::read_dir(db)? {
-            let p = e?.path();
-            if p.is_dir() && !p.is_symlink() {
-                fs::remove_dir_all(&p)?;
-            } else {
-                fs::remove_file(&p)?;
-            }
-        }
-        fs::remove_file(db)
-    } else {
-        fs::remove_dir_all(db)
+/// What makes an entry of a database's directory part of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Own {
+    /// Its name is a database's, or it says what wrote it.
+    Certain,
+    /// It has the name of a report's file, but other things could have that.
+    Named,
+    /// Files that say nothing about the directory.
+    Neutral,
+}
+
+/// Is this entry of a database's directory part of it, or a report written
+/// there? Reports of web pages say what wrote them.
+fn kind(path: &Path) -> Option<Own> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match &*name {
+        DB_FILE
+        | "runs"
+        | "structure"
+        | "digests"
+        | "debuglog"
+        | super::parts::DIR
+        | "sonar_generic.xml" => return Some(Own::Certain),
+        ".AppleDouble" | ".DS_Store" => return Some(Own::Neutral),
+        "forkcheck.log"
+        | "cover.json"
+        | "cover.css"
+        | "common.js"
+        | "css.js"
+        | "standardista-table-sorting.js"
+        | "coverage.vim"
+        | "coverage.lua" => return Some(Own::Named),
+        _ => {}
     }
-    .with_context(|| format!("deleting {}", db.display()))
+    // What a merge that was killed was writing
+    let unfinished = name
+        .strip_prefix('.')
+        .and_then(|n| n.rsplit_once(".nacre."))
+        .is_some_and(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
+    if name.ends_with(".lock") || unfinished {
+        return Some(Own::Neutral);
+    }
+    let own = match (path.is_dir(), &*name) {
+        // `-report html`'s other pages
+        (true, "files") => says(&path.with_file_name("coverage.html"), &WRITERS),
+        // nacre's own report, unless something else was put in it
+        (true, "html") => {
+            says(&path.join("index.html"), &[crate::report::html::GENERATOR])
+                && fs::read_dir(path).is_ok_and(|d| {
+                    d.flatten().all(|e| {
+                        ["index.html", "nacre.css", "nacre.js", "files", ".DS_Store"]
+                            .iter()
+                            .any(|n| e.file_name() == *n)
+                    })
+                })
+        }
+        (false, n) => n.ends_with(".html") && says(path, &WRITERS),
+        _ => false,
+    };
+    own.then_some(Own::Certain)
+}
+
+const WRITERS: [&str; 2] = ["Devel::Cover", "nacre"];
+
+/// Does this page have one of these near its beginning?
+fn says(page: &Path, any: &[&str]) -> bool {
+    let mut start = Vec::new();
+    fs::File::open(page)
+        .and_then(|f| f.take(4096).read_to_end(&mut start))
+        .is_ok_and(|_| {
+            let start = String::from_utf8_lossy(&start);
+            any.iter().any(|w| start.contains(w))
+        })
+}
+
+/// Delete a database, with the reports in its directory. Anything else there
+/// stays, and so does the directory then; returns how many such entries
+/// there are. A link to a database goes too, as with `cover`.
+pub fn delete_db(db: &Path) -> Result<usize> {
+    let mut own = Vec::new();
+    let mut others = 0;
+    for e in fs::read_dir(db).with_context(|| format!("reading {}", db.display()))? {
+        let p = e?.path();
+        if kind(&p).is_some() {
+            own.push(p);
+        } else {
+            others += 1;
+        }
+    }
+    for p in own {
+        if p.is_dir() && !p.is_symlink() {
+            fs::remove_dir_all(&p)
+        } else {
+            fs::remove_file(&p)
+        }
+        .with_context(|| format!("deleting {}", p.display()))?;
+    }
+    if others == 0 {
+        if db.is_symlink() {
+            fs::remove_file(db)
+        } else {
+            fs::remove_dir(db)
+        }
+        .with_context(|| format!("deleting {}", db.display()))?;
+    }
+    Ok(others)
 }
 
 /// `Devel::Cover::DB::_merge_hash` / `_merge_array`. With `noadd` (as
@@ -486,8 +607,50 @@ mod tests {
         fs::write(d.join(DB_FILE), "{}").unwrap();
         assert!(is_valid(&d));
         assert!(!is_valid(&d.join(DB_FILE)), "a file");
-        delete_db(&d).unwrap();
+        assert_eq!(delete_db(&d).unwrap(), 1);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "the notes stay");
+        fs::remove_file(d.join("notes about runs.txt")).unwrap();
+        assert_eq!(delete_db(&d).unwrap(), 0);
         assert!(!d.exists());
         assert!(is_valid(&d), "nothing there");
+    }
+
+    #[test]
+    fn knows_its_own_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("d");
+        let html = d.join("html");
+        let index = |by: &str| {
+            fs::create_dir_all(html.join("files")).unwrap();
+            fs::write(html.join("index.html"), by).unwrap();
+        };
+        let ours = format!(
+            "<!doctype html>\n{}0.1.0\">",
+            crate::report::html::GENERATOR
+        );
+        index(&ours);
+        assert!(is_valid(&d), "only a report");
+        fs::write(d.join("cover.css"), "").unwrap();
+        assert_eq!(delete_db(&d).unwrap(), 0);
+        assert!(!d.exists());
+
+        index("<p>How nacre and Devel::Cover are used here</p>");
+        assert!(!is_valid(&d), "another's html");
+        index(&ours);
+        fs::write(html.join("notes.txt"), "").unwrap();
+        assert!(!is_valid(&d), "something else in it");
+        assert_eq!(delete_db(&d).unwrap(), 1);
+        assert!(html.join("notes.txt").exists());
+        fs::remove_dir_all(&html).unwrap();
+
+        fs::write(d.join("common.js"), "").unwrap();
+        assert!(!is_valid(&d), "a name that others use");
+        fs::remove_file(d.join("common.js")).unwrap();
+        for left in [".DS_Store", ".cover.14.nacre.123", "sonar_generic.xml"] {
+            fs::write(d.join(left), "").unwrap();
+            assert!(is_valid(&d), "{left}");
+        }
+        fs::write(d.join(".env.nacre.local"), "").unwrap();
+        assert!(!is_valid(&d));
     }
 }

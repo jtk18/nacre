@@ -18,12 +18,15 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use crossbeam::channel::unbounded;
 use regex::Regex;
+
+use crate::{cover, signals};
 
 /// nacre's Perl modules, written to a temporary directory for each run.
 pub const PERL_MODULES: &[(&str, &str)] = &[
@@ -44,10 +47,30 @@ pub const PERL_MODULES: &[(&str, &str)] = &[
         include_str!("../../perl/lib/Devel/Nacre/StableOrder.pm"),
     ),
     (
+        "Devel/Nacre/Parts.pm",
+        include_str!("../../perl/lib/Devel/Nacre/Parts.pm"),
+    ),
+    (
+        "Devel/Nacre/Cover.pm",
+        include_str!("../../perl/lib/Devel/Nacre/Cover.pm"),
+    ),
+    (
         "Devel/Nacre/SonarOut.pm",
         include_str!("../../perl/lib/Devel/Nacre/SonarOut.pm"),
     ),
 ];
+
+/// A new directory that only this user can use, deleted when dropped. Others
+/// may be able to write to the temporary directory, so its name must not be
+/// one they could guess and create first.
+pub fn private_dir(prefix: &str) -> Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .context("creating a temporary directory")
+}
 
 /// Write nacre's Perl modules under `dir` (to put on @INC).
 pub fn write_perl_lib(dir: &Path) -> Result<()> {
@@ -213,6 +236,42 @@ pub struct CheckOptions {
     pub log: PathBuf,
 }
 
+pub const ACCEL_OFF: &str = "nothing to check, for the accelerator \
+    (Devel::Nacre::Accel) is off with this perl's B::Deparse";
+
+/// What the processes of a check wrote to its log.
+#[derive(Debug, Default)]
+pub struct CheckLog {
+    pub same: usize,
+    pub different: Vec<String>,
+    /// processes in which the add-on did nothing, so there was no comparing
+    pub inactive: usize,
+}
+
+impl CheckLog {
+    pub fn read(path: &Path) -> CheckLog {
+        let mut c = CheckLog::default();
+        for l in fs::read_to_string(path).unwrap_or_default().lines() {
+            match l.split(' ').next() {
+                Some("same") => c.same += 1,
+                Some("DIFFERENT") => c.different.push(l.into()),
+                Some("inactive") => c.inactive += 1,
+                _ => {}
+            }
+        }
+        c
+    }
+
+    pub fn checked(&self) -> usize {
+        self.same + self.different.len()
+    }
+
+    /// The accelerator is off here, which is all there is to say.
+    pub fn off(&self) -> bool {
+        self.checked() == 0 && self.inactive > 0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TestOptions {
     pub tests: Vec<PathBuf>,
@@ -246,6 +305,19 @@ pub struct TestOptions {
     pub retry_alone: bool,
     /// Directory the tests run in.
     pub dir: PathBuf,
+    /// Where processes write databases of their own; [`run`] sets it when
+    /// they do.
+    pub parts_dir: Option<PathBuf>,
+}
+
+impl TestOptions {
+    /// Does each process write a database of its own, for
+    /// [`cover::parts::Parts::fold`] to put together?
+    pub fn parts(&self) -> bool {
+        self.cover_db.is_some()
+            && self.nacre_lib.is_some()
+            && (self.batch > 1 || self.runner.is_some())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -257,6 +329,8 @@ pub struct TestResult {
     pub passed: u64,
     pub failed: u64,
     pub bailed_out: bool,
+    /// What is wrong with its TAP, if something is.
+    pub tap_error: Option<String>,
     pub duration: Duration,
     pub output: String,
     /// A whole batch run by a custom runner: only its exit status counts.
@@ -267,11 +341,37 @@ pub struct TestResult {
     pub batch_failed: bool,
     /// Its batch ended before it started.
     pub not_run: bool,
+    /// Its process ended after it, with tests of the batch still to run,
+    /// because it left something the next one can't have: what that is.
+    pub ended_batch: Option<String>,
     /// With `batch_failed`: its output in the batch.
     pub batch_output: String,
 }
 
 impl TestResult {
+    /// Its output without what passed, for somebody who wants to know what
+    /// failed: at most `max` lines, the last ones (they say how it ended).
+    pub fn diagnostics(&self, max: usize) -> String {
+        let passed = |l: &str| {
+            let l = l.trim_start();
+            l.starts_with("1..")
+                || l.strip_prefix("ok")
+                    .is_some_and(|r| r.is_empty() || r.starts_with(' '))
+        };
+        let lines: Vec<&str> = self.output.lines().filter(|l| !passed(l)).collect();
+        let skip = lines.len().saturating_sub(max);
+        let mut out = String::new();
+        if skip > 0 {
+            out = format!("  ({skip} more lines before this; -v shows everything)\n");
+        }
+        for l in &lines[skip..] {
+            out.push_str("  ");
+            out.push_str(l);
+            out.push('\n');
+        }
+        out
+    }
+
     fn new(test: PathBuf, job: usize) -> Self {
         TestResult {
             test,
@@ -281,12 +381,14 @@ impl TestResult {
             passed: 0,
             failed: 0,
             bailed_out: false,
+            tap_error: None,
             duration: Duration::ZERO,
             output: String::new(),
             opaque: false,
             timed_out: false,
             batch_failed: false,
             not_run: false,
+            ended_batch: None,
             batch_output: String::new(),
         }
     }
@@ -297,6 +399,7 @@ impl TestResult {
         self.exit == Some(0)
             && self.failed == 0
             && !self.bailed_out
+            && self.tap_error.is_none()
             && self.planned.is_some_and(|p| p == self.passed + self.failed)
     }
 }
@@ -406,27 +509,56 @@ fn shebang_switches(test: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The switches that set up coverage (and nacre's add-ons) in a test perl.
-pub fn coverage_switches(opts: &TestOptions) -> Vec<String> {
-    let mut v = Vec::new();
-    let Some(db) = &opts.cover_db else {
-        return v;
+/// Perl ignores $PERL5LIB and $PERL5OPT in taint mode; like prove, put what
+/// they say on the command line.
+fn taint_switches(switches: &[String]) -> Vec<String> {
+    let taint = |s: &String| {
+        s.strip_prefix('-')
+            .is_some_and(|s| s.trim_start_matches(['w', 'W']).starts_with(['T', 't']))
     };
-    let mut arg = format!("-MDevel::Cover=-db,{},-silent,1", db.display());
+    if !switches.iter().any(taint) {
+        return Vec::new();
+    }
+    let var = |k| std::env::var(k).unwrap_or_default();
+    let mut v: Vec<String> = var("PERL5LIB")
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("-I{d}"))
+        .collect();
+    v.extend(var("PERL5OPT").split_whitespace().map(String::from));
+    v
+}
+
+/// The switches that set up coverage (and nacre's add-ons) in a test perl.
+/// All in one -M: see Devel::Nacre::Cover.
+pub fn coverage_switches(opts: &TestOptions) -> Vec<String> {
+    let Some(db) = &opts.cover_db else {
+        return Vec::new();
+    };
+    let mut addons = String::new();
+    if let Some(c) = &opts.check {
+        addons += &format!("+Devel::Nacre::ForkCheck={}", c.addon);
+    } else if opts.accel {
+        addons += "+Devel::Nacre::Accel";
+    }
+    if opts.parts() {
+        // last: it goes around the others
+        addons += "+Devel::Nacre::Parts";
+    }
+    let mut v = Vec::new();
+    let mut arg = match &opts.nacre_lib {
+        Some(lib) if !addons.is_empty() => {
+            v.push(format!("-I{}", lib.display()));
+            format!("-MDevel::Nacre::Cover=Devel::Cover{addons},")
+        }
+        _ => "-MDevel::Cover=".into(),
+    };
+    arg += &format!("-db,{},-silent,1", db.display());
     for o in &opts.cover_options {
         arg.push(',');
         arg.push_str(o);
     }
     v.push(arg);
-    if let Some(lib) = &opts.nacre_lib {
-        if let Some(c) = &opts.check {
-            v.push(format!("-I{}", lib.display()));
-            v.push(format!("-MDevel::Nacre::ForkCheck={}", c.addon));
-        } else if opts.accel {
-            v.push(format!("-I{}", lib.display()));
-            v.push("-MDevel::Nacre::Accel".into());
-        }
-    }
     v
 }
 
@@ -453,8 +585,10 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
         cmd.env("NACRE_PERL", &opts.perl);
     } else if job.tests.len() == 1 {
         cmd = Command::new(&opts.perl);
-        cmd.args(shebang_switches(&opts.dir.join(&job.tests[0])));
-        cmd.args(&opts.switches);
+        let mut sw = shebang_switches(&opts.dir.join(&job.tests[0]));
+        sw.extend(opts.switches.iter().cloned());
+        cmd.args(&sw);
+        cmd.args(taint_switches(&sw));
         cmd.args(&cover);
         cmd.arg(&job.tests[0]);
     } else {
@@ -481,11 +615,24 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
     if let Some(c) = &opts.check {
         cmd.env("NACRE_FORKCHECK_LOG", &c.log);
     }
+    // As prove does: perls that a test starts find the modules too
+    let mut lib: Vec<OsString> = opts
+        .switches
+        .iter()
+        .filter_map(|s| s.strip_prefix("-I").map(OsString::from))
+        .collect();
+    if !lib.is_empty() {
+        lib.extend(std::env::var_os("PERL5LIB").filter(|l| !l.is_empty()));
+        cmd.env("PERL5LIB", lib.join(std::ffi::OsStr::new(":")));
+    }
     cmd.env("HARNESS_ACTIVE", "1");
     cmd.env("HARNESS_VERSION", "nacre");
     if std::env::var_os("PERL_USE_UNSAFE_INC").is_none() {
         // as prove does: '.' at the end of @INC
         cmd.env("PERL_USE_UNSAFE_INC", "1");
+    }
+    if let Some(d) = &opts.parts_dir {
+        cmd.env("NACRE_PARTS", d);
     }
     cmd.env("NACRE_JOB", job.id.to_string());
     cmd.stdin(Stdio::null());
@@ -493,6 +640,17 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
     cmd.stderr(Stdio::piped());
     // own process group, so a timeout can take down everything it started
     cmd.process_group(0);
+    // From a terminal that makes it a background job, which is stopped when
+    // it changes the terminal's settings or reads from it, and nobody would
+    // continue it. Ignored, the first just works and the second is an error.
+    // SAFETY: signal() is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+            libc::signal(libc::SIGTTIN, libc::SIG_IGN);
+            Ok(())
+        });
+    }
     Ok(cmd)
 }
 
@@ -519,55 +677,81 @@ pub fn spawn_wait(cmd: &mut Command, timeout: Option<Duration>) -> std::io::Resu
 /// batch under Devel::Cover writes its coverage on the way out) before
 /// SIGKILL.
 const TERM_GRACE: Duration = Duration::from_secs(60);
+/// The same after Ctrl-C.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 /// How long processes a test leaves behind may hold its output open after
 /// it exits.
 const LINGER: Duration = Duration::from_secs(30);
+
+/// Collects a pipe's output on a thread of its own. The thread ends when the
+/// last process holding the pipe closes it; nobody has to wait for that.
+struct Reader {
+    buf: Arc<Mutex<Vec<u8>>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Reader {
+    /// `on_line` is given each complete line as it comes.
+    fn new(
+        pipe: Option<impl Read + Send + 'static>,
+        on_line: impl Fn(&[u8]) + Send + 'static,
+    ) -> Self {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let thread = pipe.map(|mut pipe| {
+            let buf = Arc::clone(&buf);
+            thread::spawn(move || {
+                let mut line = Vec::new();
+                let mut chunk = [0; 16 * 1024];
+                loop {
+                    let new = match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => &chunk[..n],
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    };
+                    for part in new.split_inclusive(|b| *b == b'\n') {
+                        line.extend_from_slice(part);
+                        if part.ends_with(b"\n") {
+                            on_line(&line);
+                            line.clear();
+                        }
+                    }
+                    buf.lock().unwrap().extend_from_slice(new);
+                }
+            })
+        });
+        Reader { buf, thread }
+    }
+    fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.buf.lock().unwrap())
+    }
+}
 
 /// Wait for `child`, collecting its output. With a timeout, it is
 /// terminated (SIGTERM to its process group, then SIGKILL after
 /// TERM_GRACE) when it runs out; when `progress` is given, the clock
 /// restarts at each stdout line starting with it (a batch's per-test
-/// markers), so the timeout is per test.
+/// markers), so the timeout is per test. A signal that tells nacre to stop
+/// is passed on, with SIGKILL after INTERRUPT_GRACE.
 fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<String>) -> Finished {
-    use std::io::BufRead;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0)); // ms after start
-    let out = {
-        let r = child.stdout.take();
+    let out = Reader::new(child.stdout.take(), {
         let last = Arc::clone(&last);
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let Some(r) = r else { return buf };
-            let mut r = std::io::BufReader::new(r);
-            loop {
-                let n = buf.len();
-                match r.read_until(b'\n', &mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if progress
-                            .as_ref()
-                            .is_some_and(|p| buf[n..].starts_with(p.as_bytes()))
-                        {
-                            last.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-                        }
-                    }
-                }
+        move |line: &[u8]| {
+            if progress
+                .as_ref()
+                .is_some_and(|p| line.starts_with(p.as_bytes()))
+            {
+                last.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
             }
-            buf
-        })
-    };
-    let err = thread::spawn({
-        let r = child.stderr.take();
-        move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
         }
     });
+    let err = Reader::new(child.stderr.take(), |_| ());
     let pgid = child.id() as i32;
     let signal_group = |sig: i32| {
         // SAFETY: signalling our own child's process group.
@@ -582,26 +766,36 @@ fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<Strin
         let r = unsafe { libc::wait4(pgid, &mut status, flags, &mut ru) };
         (r == pgid).then(|| (status, Usage::from_rusage(&ru)))
     };
-    let mut killed_at: Option<Instant> = None;
+    // when it was told to stop, and how long it gets
+    let mut stopping: Option<(Instant, Duration)> = None;
     let (status, usage) = loop {
         if let Some(x) = wait(libc::WNOHANG) {
             break x;
         }
-        match killed_at {
+        match stopping {
             None => {
                 let since = Duration::from_millis(last.load(Ordering::Relaxed));
-                if timeout.is_some_and(|t| start.elapsed().saturating_sub(since) > t) {
+                if let Some(sig) = signals::caught() {
+                    signal_group(sig);
+                    stopping = Some((Instant::now(), INTERRUPT_GRACE));
+                } else if timeout.is_some_and(|t| start.elapsed().saturating_sub(since) > t) {
                     timed_out = true;
                     signal_group(libc::SIGTERM);
-                    killed_at = Some(Instant::now());
+                    stopping = Some((Instant::now(), TERM_GRACE));
                 }
             }
-            Some(k) if k.elapsed() > TERM_GRACE => {
-                signal_group(libc::SIGKILL);
-                // status SIGKILL: reported as killed by a signal if wait4 fails
-                break wait(0).unwrap_or((libc::SIGKILL, Usage::default()));
+            Some((at, grace)) => {
+                let grace = match signals::caught() {
+                    Some(_) if signals::insisted() => Duration::ZERO,
+                    Some(_) => grace.min(INTERRUPT_GRACE),
+                    None => grace,
+                };
+                if at.elapsed() > grace {
+                    signal_group(libc::SIGKILL);
+                    // status SIGKILL: reported as killed by a signal if wait4 fails
+                    break wait(0).unwrap_or((libc::SIGKILL, Usage::default()));
+                }
             }
-            Some(_) => {}
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -609,21 +803,41 @@ fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<Strin
     let exit = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
     // Processes the test left behind may still hold the pipes open.
     let linger = Instant::now() + timeout.map_or(LINGER, |t| t.min(LINGER));
-    while !(out.is_finished() && err.is_finished()) && Instant::now() < linger {
-        thread::sleep(Duration::from_millis(10));
-    }
-    if !(out.is_finished() && err.is_finished()) {
+    let finished = |until: Instant| {
+        while !(out.is_finished() && err.is_finished()) {
+            if Instant::now() >= until || signals::caught().is_some() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        true
+    };
+    if !finished(linger) {
         signal_group(libc::SIGKILL);
+        // A process that left the group (a daemon) is still there, and may
+        // keep the pipes open for good: take what has come.
+        finished(Instant::now() + Duration::from_millis(500));
     }
     drop(child); // already reaped by wait4
     Finished {
         exit,
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
+        stdout: out.take(),
+        stderr: err.take(),
         timed_out,
         usage,
         wall,
     }
+}
+
+/// How far a batch's process got.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reached {
+    /// All of it, or a test ran out of time.
+    End,
+    /// It ended after this test, on purpose: see Devel::Nacre::Mux's "last".
+    Last(usize),
+    /// It died during this test, and took the coverage of all of them along.
+    Died(usize),
 }
 
 /// Split a Devel::Nacre::Mux batch's output into per-test results.
@@ -633,7 +847,11 @@ fn split_mux_output(
     stdout: &str,
     f: &Finished,
     wall: Duration,
-) -> Vec<TestResult> {
+) -> (Vec<TestResult>, Reached) {
+    let last = format!("# nacre-mux {token} last ");
+    let terminated = format!("# nacre-mux {token} terminated");
+    let mut last_at: Option<usize> = None;
+    let mut was_terminated = false;
     let begin = format!("# nacre-mux {token} begin ");
     let end = format!("# nacre-mux {token} end ");
     let mut results: Vec<TestResult> = job
@@ -673,6 +891,20 @@ fn split_mux_output(
             current = None;
             continue;
         }
+        if let Some(rest) = l.strip_prefix(&last) {
+            // what comes now is still its output
+            let (i, why) = rest.split_once(' ').unwrap_or((rest, ""));
+            last_at = i.parse().ok().filter(|&i: &usize| i < results.len());
+            if let Some(i) = last_at {
+                results[i].exit = f.exit;
+                seen_end[i] = true;
+                if i + 1 < results.len() {
+                    results[i].ended_batch = Some(why.to_string());
+                }
+            }
+            continue;
+        }
+        was_terminated |= l == terminated;
         match current {
             Some(i) => results[i].output.push_str(line),
             None => preamble.push_str(line),
@@ -706,6 +938,23 @@ fn split_mux_output(
             });
         }
     }
+    // An END block of some module made the process fail when all its tests had
+    // ended. On its own that would have failed one of them; no telling which.
+    if last_at.is_none() && seen_end.iter().all(|e| *e) && f.exit != Some(0) {
+        for r in &mut results {
+            r.exit = f.exit;
+            r.output.push_str(&format!(
+                "\n# nacre: the batch process exited ({:?}) after all its tests\n",
+                f.exit
+            ));
+        }
+    }
+    // Terminated, it goes through its END blocks and writes what it has.
+    let reached = match (last_at, seen_end.iter().position(|e| !*e)) {
+        (Some(i), _) => Reached::Last(i),
+        (None, Some(i)) if !(was_terminated && f.exit == Some(143)) => Reached::Died(i),
+        _ => Reached::End,
+    };
     // Output outside any test (module loading, END blocks, the process's
     // own stderr) goes with the first test that failed, or the first test.
     let extra = format!("{preamble}{}", String::from_utf8_lossy(&f.stderr));
@@ -723,16 +972,73 @@ fn split_mux_output(
             r.duration = each;
         }
     }
-    results
+    (results, reached)
 }
 
-fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage) {
+/// Run a job. A batch may take several processes: the tests after one that
+/// ended or killed its process go on in another. Returns the results, the
+/// resources used and the number of processes.
+fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, usize) {
+    let mut results = Vec::new();
+    let mut usage = Usage::default();
+    let mut processes = 0;
+    // tests to run, and whether they are being run again
+    let mut todo = vec![(job.tests.clone(), false)];
+    while let Some((tests, again)) = todo.pop() {
+        if tests.is_empty() || signals::caught().is_some() {
+            continue;
+        }
+        let part = Job {
+            id: job.id,
+            tests,
+            serial: job.serial,
+        };
+        let (mut rs, u, reached) = run_process(opts, &part);
+        usage.add(u);
+        processes += 1;
+        match reached {
+            Reached::End => {}
+            Reached::Last(i) => {
+                rs.truncate(i + 1);
+                todo.push((part.tests[i + 1..].to_vec(), again));
+            }
+            Reached::Died(i) => {
+                todo.push((part.tests[i + 1..].to_vec(), again));
+                rs.truncate(i + 1);
+                // The tests before it passed or failed, but their coverage
+                // is gone.
+                if i > 0 && opts.cover_db.is_some() {
+                    if opts.retry_alone && !again {
+                        rs.drain(..i);
+                        todo.push((part.tests[..i].to_vec(), true));
+                    } else if opts.retry_alone {
+                        for r in &mut rs[..i] {
+                            r.exit = None;
+                            r.not_run = true;
+                        }
+                    } else {
+                        eprintln!(
+                            "nacre: the coverage of {i} finished tests is lost: {} ended their process",
+                            part.tests[i].display()
+                        );
+                    }
+                }
+            }
+        }
+        results.extend(rs);
+    }
+    (results, usage, processes)
+}
+
+/// Run a job's tests in one process.
+fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reached) {
     let start = Instant::now();
     let tok = token();
     let tmp = opts
         .tmpdir_per_job
-        .then(|| std::env::temp_dir().join(format!("nacre-job-{}-{}", std::process::id(), job.id)));
-    let failed = |msg: String| -> (Vec<TestResult>, Usage) {
+        .then(|| private_dir("nacre-job-"))
+        .transpose();
+    let failed = |msg: String| -> (Vec<TestResult>, Usage, Reached) {
         let rs = job
             .tests
             .iter()
@@ -742,17 +1048,18 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage) {
                 r
             })
             .collect();
-        (rs, Usage::default())
+        (rs, Usage::default(), Reached::End)
+    };
+    let tmp = match tmp {
+        Ok(t) => t,
+        Err(e) => return failed(format!("{e:#}")),
     };
     let mut cmd = match job_command(opts, job, &tok) {
         Ok(c) => c,
         Err(e) => return failed(format!("{e:#}")),
     };
     if let Some(d) = &tmp {
-        if let Err(e) = fs::create_dir_all(d) {
-            return failed(format!("creating {}: {e}", d.display()));
-        }
-        cmd.env("TMPDIR", d);
+        cmd.env("TMPDIR", d.path());
     }
     let child = match cmd.spawn() {
         Ok(c) => c,
@@ -762,9 +1069,7 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage) {
     let progress = batched.then(|| format!("# nacre-mux {tok} "));
     let f = run_child(child, opts.timeout, progress);
     let wall = start.elapsed();
-    if let Some(d) = &tmp {
-        let _ = fs::remove_dir_all(d);
-    }
+    drop(tmp); // and what is in it
     let stdout = String::from_utf8_lossy(&f.stdout).into_owned();
     if opts.runner.is_some() {
         let name = if job.tests.len() == 1 {
@@ -783,10 +1088,11 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage) {
         r.timed_out = f.timed_out;
         r.duration = wall;
         r.output = format!("{stdout}{}", String::from_utf8_lossy(&f.stderr));
-        return (vec![r], f.usage);
+        return (vec![r], f.usage, Reached::End);
     }
     if job.tests.len() > 1 {
-        return (split_mux_output(job, &tok, &stdout, &f, wall), f.usage);
+        let (rs, reached) = split_mux_output(job, &tok, &stdout, &f, wall);
+        return (rs, f.usage, reached);
     }
     let mut r = TestResult::new(job.tests[0].clone(), job.id);
     r.exit = f.exit;
@@ -797,20 +1103,44 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage) {
         r.output.push_str("\n# nacre: killed (timeout)\n");
     }
     r.duration = wall;
-    (vec![r], f.usage)
+    (vec![r], f.usage, Reached::End)
 }
 
-/// Just enough TAP to tell pass from fail.
+/// Just enough TAP to tell pass from fail, by TAP::Parser's rules: a plan
+/// that comes twice or in the middle and numbers out of order are failures.
 fn parse_tap(stdout: &str, r: &mut TestResult) {
+    static TEST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(not )?ok\b\s*([0-9]+)?\s*(.*)$").unwrap());
+    // a `#` that isn't escaped
+    static TODO: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^[^\\#]*(?:\\.[^\\#]*)*#\s*TODO\b").unwrap());
+    let mut plan_after_tests = false;
+    let mut wrong = |what: String| {
+        r.tap_error.get_or_insert(what);
+    };
     for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("1..") {
-            let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let digits = line
+            .strip_prefix("1..")
+            .map(|l| &l[..l.len() - l.trim_start_matches(|c: char| c.is_ascii_digit()).len()])
+            .filter(|d| !d.is_empty());
+        if let Some(n) = digits {
+            if r.planned.is_some() {
+                wrong("more than one plan".into());
+            }
             r.planned = n.parse().ok();
-        } else if line.starts_with("ok") && matches!(line.as_bytes().get(2), None | Some(b' ')) {
-            r.passed += 1;
-        } else if line.starts_with("not ok") {
-            let todo = line.contains("# TODO") || line.contains("# todo");
-            if todo {
+            plan_after_tests = r.passed + r.failed > 0;
+        } else if let Some(c) = TEST.captures(line) {
+            let count = r.passed + r.failed + 1;
+            if let Some(n) = c.get(2).filter(|n| n.as_str().parse() != Ok(count)) {
+                wrong(format!(
+                    "tests out of sequence: found {} but expected {count}",
+                    n.as_str()
+                ));
+            }
+            if plan_after_tests {
+                wrong("the plan is neither at the beginning nor at the end".into());
+            }
+            if c.get(1).is_none() || TODO.is_match(&c[3]) {
                 r.passed += 1;
             } else {
                 r.failed += 1;
@@ -823,11 +1153,24 @@ fn parse_tap(stdout: &str, r: &mut TestResult) {
 
 /// Run every job: the parallel ones `jobs` at a time, then the serial ones
 /// one by one. `on_result` is called (on the calling thread) as each test
-/// finishes, in completion order.
+/// finishes, in completion order. When [`signals::caught`] says to stop, the
+/// tests running are stopped and no more are started.
 pub fn run(
     opts: &TestOptions,
     mut on_result: impl FnMut(&TestResult),
-) -> (Vec<TestResult>, RunStats) {
+) -> Result<(Vec<TestResult>, RunStats)> {
+    let _watch = signals::watch();
+    let parts = match &opts.cover_db {
+        Some(db) if opts.parts() => {
+            fs::create_dir_all(db).with_context(|| format!("creating {}", db.display()))?;
+            Some(cover::parts::Parts::new(db)?)
+        }
+        _ => None,
+    };
+    let opts = &TestOptions {
+        parts_dir: parts.as_ref().map(|p| p.dir().to_path_buf()),
+        ..opts.clone()
+    };
     let plan = plan_jobs(
         &opts.tests,
         opts.batch,
@@ -838,6 +1181,7 @@ pub fn run(
     );
     let start = Instant::now();
     let mut total = Usage::default();
+    let mut processes = 0;
     let mut results = Vec::with_capacity(opts.tests.len());
     // Failures in batches wait for their rerun before being reported. With
     // --runner only whole batches fail, so which test did is unknown (flag
@@ -861,14 +1205,20 @@ pub fn run(
         }
     };
     let (parallel, serial): (Vec<&Job>, Vec<&Job>) = plan.iter().partition(|j| !j.serial);
-    run_parallel(opts, &parallel, &mut total, |j, b| take(j, b, &mut results));
+    processes += run_parallel(opts, &parallel, &mut total, |j, b| take(j, b, &mut results));
     for j in serial {
-        let (batch, u) = run_job(opts, j);
+        if signals::caught().is_some() {
+            break;
+        }
+        let (batch, u, n) = run_job(opts, j);
         total.add(u);
-        take(j, batch, &mut results);
+        processes += n;
+        if signals::caught().is_none() {
+            take(j, batch, &mut results);
+        }
     }
     let retried = retry.len();
-    if !retry.is_empty() {
+    if !retry.is_empty() && signals::caught().is_none() {
         let known: std::collections::HashSet<PathBuf> = retry
             .iter()
             .filter(|(_, k)| *k)
@@ -884,7 +1234,7 @@ pub fn run(
             })
             .collect();
         let refs: Vec<&Job> = again.iter().collect();
-        run_parallel(opts, &refs, &mut total, |_, batch| {
+        processes += run_parallel(opts, &refs, &mut total, |_, batch| {
             for mut r in batch {
                 r.batch_failed = known.contains(&r.test);
                 if r.batch_failed {
@@ -895,16 +1245,25 @@ pub fn run(
             }
         });
     }
+    // after an interruption too: what did run is measured
+    if let Some(parts) = parts {
+        for w in parts.fold()? {
+            eprintln!("nacre: {w}");
+        }
+    }
+    if signals::caught().is_some() {
+        bail!("interrupted");
+    }
     let stats = RunStats {
         wall: start.elapsed(),
         user: total.user,
         sys: total.sys,
         max_rss: total.max_rss,
-        processes: plan.len() + retried,
+        processes,
         jobs: opts.jobs.max(1),
         retried,
     };
-    (results, stats)
+    Ok((results, stats))
 }
 
 /// Run jobs on up to `opts.jobs` threads, handing each job's results to
@@ -914,32 +1273,41 @@ fn run_parallel(
     jobs: &[&Job],
     total: &mut Usage,
     mut done: impl FnMut(&Job, Vec<TestResult>),
-) {
+) -> usize {
+    let mut processes = 0;
     let (tx_job, rx_job) = unbounded::<&Job>();
     for j in jobs {
         tx_job.send(j).unwrap();
     }
     drop(tx_job);
-    let (tx, rx) = unbounded::<(&Job, Vec<TestResult>, Usage)>();
+    let (tx, rx) = unbounded::<(&Job, Vec<TestResult>, Usage, usize)>();
     thread::scope(|s| {
         for _ in 0..opts.jobs.max(1).min(jobs.len().max(1)) {
             let rx_job = rx_job.clone();
             let tx = tx.clone();
             s.spawn(move || {
                 for j in rx_job.iter() {
-                    let (rs, u) = run_job(opts, j);
-                    if tx.send((j, rs, u)).is_err() {
+                    if signals::caught().is_some() {
+                        break;
+                    }
+                    let (rs, u, n) = run_job(opts, j);
+                    if tx.send((j, rs, u, n)).is_err() {
                         break;
                     }
                 }
             });
         }
         drop(tx);
-        for (j, rs, u) in rx.iter() {
+        for (j, rs, u, n) in rx.iter() {
             total.add(u);
-            done(j, rs);
+            processes += n;
+            // tests that were stopped have no result
+            if signals::caught().is_none() {
+                done(j, rs);
+            }
         }
     });
+    processes
 }
 
 #[cfg(test)]
@@ -956,6 +1324,34 @@ mod tests {
         );
         assert_eq!((r.planned, r.passed, r.failed), (Some(3), 3, 0));
         assert!(r.ok());
+    }
+
+    /// Each of these is a failure to `prove`.
+    #[test]
+    fn tap_that_is_wrong() {
+        for tap in [
+            "1..2\nok 1\nok 1\n",
+            "1..2\nok 1\nok 3\n",
+            "1..1\nok 1\n1..1\n",
+            "ok 1\n1..2\nok 2\n",
+            "1..1\nnot ok 1 - escaped \\# TODO\n",
+            "ok 1\n",
+        ] {
+            let mut r = TestResult::new("x.t".into(), 0);
+            r.exit = Some(0);
+            parse_tap(tap, &mut r);
+            assert!(!r.ok(), "{tap}");
+        }
+        for tap in [
+            "1..0 # SKIP no db\n",
+            "ok\nok\n1..2\n",
+            "1..1\nnot ok # todo\n",
+        ] {
+            let mut r = TestResult::new("x.t".into(), 0);
+            r.exit = Some(0);
+            parse_tap(tap, &mut r);
+            assert!(r.ok(), "{tap}");
+        }
     }
 
     #[test]
@@ -1041,7 +1437,8 @@ mod tests {
             usage: Usage::default(),
             wall: Duration::ZERO,
         };
-        let r = split_mux_output(&job, "TOK", out, &f, Duration::from_secs(1));
+        let (r, reached) = split_mux_output(&job, "TOK", out, &f, Duration::from_secs(1));
+        assert_eq!(reached, Reached::Died(2));
         assert!(r[0].ok());
         assert_eq!(r[0].duration, Duration::from_millis(500));
         assert!(!r[1].ok());

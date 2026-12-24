@@ -27,7 +27,9 @@ the number of test files. That is where nacre starts:
 
 ```
 cover_db/
-  cover.14                  merged runs (after `cover` has run once)
+  cover.14                  merged runs (after `cover` has run once; nacre
+                            adds an empty one when it writes a report here,
+                            or `cover -delete` wouldn't know the database)
   runs/<time>.<pid>.<rand>/cover.14   one per test process (incl. forks)
   structure/<md5 of source> one per source file version
   digests                   md5 -> file name (used only by collection)
@@ -130,7 +132,8 @@ These are reproduced unless noted, so output stays identical.
 3. **Same-digest name choice within a run** is hash-order random in
    `cover`. nacre takes the smallest name.
 4. **Pod coverage** is summarised only if Pod::Coverage loads in the
-   *reporting* process. nacre needs `--pod` to match that setup.
+   *reporting* process. nacre summarises it if the database has any, which
+   takes Pod::Coverage in the collecting ones; `--pod` does it regardless.
 5. **Collation cost.** `cover()` looks up structure with a linear scan per
    (run × file × criterion), on top of holding every run in memory.
 6. **Reading is not read-only.** Loading structures deletes stale ones
@@ -204,6 +207,26 @@ These are reproduced unless noted, so output stays identical.
    and nvim. In Devel::Cover 1.52 neither report works with Template Toolkit
    3.107: `cover` dies with "Too many arguments for subroutine" and writes
    nothing (`scripts/cover-editor.pl` gets it going for the comparison).
+18. **Processes that end together can spoil each other's counts.** Counts are
+   recorded by number, and what a number means is in the file's structure,
+   which every process reads, adds its own subs to and writes back, without
+   a lock around the three. Two processes with different subs of a file give
+   the same numbers to different code; the last to write decides. It is rare
+   with a process per test and common in batches, so those write a database
+   per process (`Devel::Nacre::Parts`) and `cover/parts.rs` matches them up
+   sub by sub. `scripts/batches.sh` checks the result against what ran.
+19. **A process's numbers can be one off.** A statement compiled as part of a
+   sub in one file but located in another (`#line`, or a `BEGIN` that loads a
+   module) is counted in the first file and listed in the second. Every later
+   sub of the file is then off by one in that process, and the end recorded in
+   `start` disagrees with the lists' lengths. `cover` reports the wrong lines;
+   when putting batches together, nacre goes by the other processes.
+
+20. **Every `-M` counts.** `perl -MDevel::Cover t/x.t` compiles a `use` at
+   line 0 of `t/x.t`, which Devel::Cover reports as three statements and a
+   subroutine of that file, all covered. `cover` has that too, so nacre does,
+   but once: `Devel::Nacre::Cover` loads Devel::Cover and nacre's add-ons
+   with a single `-M`.
 
 ## How it's verified
 

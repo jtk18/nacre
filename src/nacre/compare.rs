@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -29,7 +30,10 @@ use serde_json::{json, Value};
 use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::summary::{self, SummaryOptions};
 use nacre::report::sonar::{self, Padding};
-use nacre::test_runner::{self, spawn_wait, CheckOptions, RunStats, TestResult};
+use nacre::signals;
+use nacre::test_runner::{
+    self, spawn_wait, CheckLog, CheckOptions, RunStats, TestResult, ACCEL_OFF,
+};
 
 use crate::opts::CompareArgs;
 use crate::{
@@ -60,10 +64,15 @@ fn measured(cmd: &mut Command) -> Result<Measured> {
     let f = spawn_wait(
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
+            .stderr(Stdio::piped())
+            // of its own, for spawn_wait to stop
+            .process_group(0),
         None,
     )
     .with_context(|| format!("running {cmd:?}"))?;
+    if signals::caught().is_some() {
+        bail!("interrupted");
+    }
     Ok(Measured {
         ok: f.exit == Some(0),
         stdout: f.stdout,
@@ -170,7 +179,7 @@ fn run_step(
             progress(name, done, total, failed, t0);
             next += total.div_ceil(10).max(1);
         }
-    });
+    })?;
     fs::write(
         dir.join("results.json"),
         serde_json::to_string_pretty(&results_json(&results, &stats))?,
@@ -179,7 +188,7 @@ fn run_step(
     if !sensitive.is_empty() {
         fs::write(
             dir.join("batch-sensitive.isolation"),
-            isolation_file(&sensitive),
+            isolation_file(&sensitive, None),
         )?;
         println!(
             "[{name}] {} tests failed in a batch and passed on their own: {}/batch-sensitive.isolation",
@@ -492,6 +501,58 @@ fn opt_pct(v: &Value) -> String {
     v.as_f64().map_or("-".into(), |p| format!("{p:.1}%"))
 }
 
+/// Says that a directory is `nacre compare`'s, to replace with --force.
+const MARKER: &str = ".nacre-compare";
+/// What `nacre compare` writes in one.
+const OUTPUT: [&str; 7] = [
+    "plain",
+    "accel",
+    "check",
+    "report",
+    "report.md",
+    "report.json",
+    "details.txt",
+];
+
+/// Empty an earlier run's output directory, and only that: --out could name
+/// anything.
+fn clear_output(out: &Path) -> Result<()> {
+    let real = fs::canonicalize(out)?;
+    if fs::canonicalize(".")?.starts_with(&real) {
+        bail!(
+            "won't replace {}: it is or contains the current directory",
+            out.display()
+        );
+    }
+    let names = fs::read_dir(out)
+        .with_context(|| format!("reading {}", out.display()))?
+        .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<Vec<String>>>()?;
+    let has = |n: &str| names.iter().any(|x| x == n);
+    // before there was a marker: a finished run's three files
+    let ours = names.is_empty() || has(MARKER) || OUTPUT[4..].iter().all(|n| has(n));
+    let other = names
+        .iter()
+        .find(|n| *n != MARKER && !OUTPUT.contains(&n.as_str()));
+    if !ours || other.is_some() {
+        bail!(
+            "won't replace {}: it has other things in it than nacre compare's output{}",
+            out.display(),
+            other.map_or(String::new(), |n| format!(" ({n})"))
+        );
+    }
+    for n in &names {
+        let p = out.join(n);
+        if p.is_dir() && !p.is_symlink() {
+            fs::remove_dir_all(&p)
+        } else {
+            fs::remove_file(&p)
+        }
+        .with_context(|| format!("deleting {}", p.display()))?;
+    }
+    Ok(())
+}
+
 pub fn run(args: &CompareArgs) -> Result<ExitCode> {
     for s in &args.steps {
         if !STEPS.contains(&s.as_str()) {
@@ -504,9 +565,12 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
         if !args.force {
             bail!("{} exists (use --force to replace it)", out.display());
         }
-        fs::remove_dir_all(&out)?;
+        clear_output(&out)?;
     }
     fs::create_dir_all(&out)?;
+    fs::write(out.join(MARKER), "")?;
+    // for the whole run: between the steps there is work to stop too
+    let _watch = signals::watch();
     let tests = select_tests(&args.run)?;
     if tests.is_empty() {
         bail!("no tests found");
@@ -550,17 +614,11 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
 
     // exactness check
     let check = steps.iter().find(|s| s.name == "check").map(|s| {
-        let log = fs::read_to_string(out.join("check/forkcheck.log")).unwrap_or_default();
-        let same = log.lines().filter(|l| l.starts_with("same ")).count();
-        let diff: Vec<String> = log
-            .lines()
-            .filter(|l| l.starts_with("DIFFERENT "))
-            .map(String::from)
-            .collect();
+        let log = CheckLog::read(&out.join("check/forkcheck.log"));
         let runs = fs::read_dir(s.db.join("runs"))
             .map(|d| d.count())
             .unwrap_or(0);
-        (same, diff, runs)
+        (log, runs)
     });
 
     let report_db = steps
@@ -649,7 +707,8 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
             );
         }
         let get = |n: &str| steps.iter().find(|s| s.name == n);
-        if let (Some(p), Some(a)) = (get("plain"), get("accel")) {
+        let off = check.as_ref().is_some_and(|(log, _)| log.off());
+        if let (Some(p), Some(a), false) = (get("plain"), get("accel"), off) {
             let _ = writeln!(
                 md,
                 "\nWith the accelerator: wall {}, CPU {}.",
@@ -663,15 +722,23 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
             flaky.len()
         );
     }
-    if let Some((same, diff, runs)) = &check {
-        let _ = writeln!(md, "## Accelerator exactness\n");
-        let checked = same + diff.len();
+    if let Some((log, _)) = check.as_ref().filter(|(l, _)| l.off()) {
         let _ = writeln!(
             md,
-            "{same} of {checked} checked processes wrote identical output with and without \
+            "## Accelerator exactness\n\nIn {} processes there was {ACCEL_OFF}. The accel step \
+             measured plain Devel::Cover too.\n",
+            log.inactive
+        );
+    } else if let Some((log, runs)) = &check {
+        let _ = writeln!(md, "## Accelerator exactness\n");
+        let checked = log.checked();
+        let _ = writeln!(
+            md,
+            "{} of {checked} checked processes wrote identical output with and without \
              Devel::Nacre::Accel; {} differed. The check step's database has {runs} runs \
              (processes that reached Devel::Cover's report){}.\n",
-            diff.len(),
+            log.same,
+            log.different.len(),
             if *runs > checked {
                 format!("; {} of them have no check result", runs - checked)
             } else {
@@ -779,8 +846,9 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
             "retried_alone": s.stats.retried,
         })).collect::<Vec<_>>(),
         "outcome_differs": flaky.len(),
-        "check": check.as_ref().map(|(same, diff, runs)| json!({
-            "same": same, "different": diff.len(), "runs": runs,
+        "check": check.as_ref().map(|(log, runs)| json!({
+            "same": log.same, "different": log.different.len(), "inactive": log.inactive,
+            "runs": runs,
         })),
         "report": report.as_ref().map(|r| json!({
             "runs": r.runs, "files": r.files,
@@ -821,9 +889,13 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
             .collect();
         let _ = writeln!(det, "  {t}: {}", states.join(" "));
     }
-    if let Some((_, diff, _)) = &check {
-        let _ = writeln!(det, "\n## exactness check differences: {}", diff.len());
-        for d in diff {
+    if let Some((log, _)) = &check {
+        let _ = writeln!(
+            det,
+            "\n## exactness check differences: {}",
+            log.different.len()
+        );
+        for d in &log.different {
             let _ = writeln!(det, "  {d}");
         }
     }
@@ -834,7 +906,10 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
         "Wrote {0}/report.md, report.json (shareable) and details.txt (file names).",
         args.out.display()
     );
-    let bad = check.as_ref().is_some_and(|(_, d, _)| !d.is_empty())
+    // A check that never came to checking anything hasn't passed
+    let bad = check
+        .as_ref()
+        .is_some_and(|(log, _)| !log.different.is_empty() || log.checked() == 0 && !log.off())
         || report.as_ref().is_some_and(|r| {
             r.json.starts_with("DIFFERENT") || r.stdout == "DIFFERENT" || r.sonar == "DIFFERENT"
         });

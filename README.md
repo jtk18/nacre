@@ -28,9 +28,12 @@ Devel::Cover is how Perl measures coverage. It has two slow halves:
   loaded with B::Deparse to find the statements and branches. For most suites
   that walk is most of the run, and it is paid again in every test process.
 
-nacre keeps Devel::Cover's collector (its XS hook and its database format),
-so the numbers you get are Devel::Cover's numbers. It replaces the reporting,
-and makes the collection cheaper without changing what is collected.
+nacre keeps Devel::Cover's collector (its XS hook and its database format)
+and replaces the reporting: from one database, `cover` and nacre report the
+same numbers. It also makes the collection cheaper. The accelerator doesn't
+change what is collected. Batching, which is optional, does a little: tests
+that share a process can cover slightly different code than on their own
+([what changes](docs/LARGE-SUITES.md#effects-on-coverage)).
 
 ## Results
 
@@ -80,7 +83,9 @@ does.
 - **Batching** (`--batch N`) runs up to N test files one after another in a
   single perl process, so the end-of-process walk is paid once per batch.
   Between tests it puts back what it can, and a test that fails in a batch is
-  rerun on its own; that result is the one that counts.
+  rerun on its own; that result is the one that counts. Coverage moves a
+  little: HTTP-Tiny reports 70.1% with a process per test and 70.4–71.8% in
+  batches, Path-Tiny 86.2% and 85.4%.
 - These suites are too small to keep 15 processes busy, so their wall time is
   set by their slowest test file (PPI's takes 10–12 s). On a suite large
   enough to keep every core busy, wall time follows the CPU column.
@@ -140,6 +145,7 @@ binary, so there is nothing else to install.
 ```sh
 # Run a dist's tests in parallel under Devel::Cover, then summarise
 nacre test -l -j16 t/            # like `prove -l -j16 t/`, then `cover`
+nacre test -l -v t/              # with all the output of tests that fail
 nacre test -b t/                 # after `perl Makefile.PL && make`
 
 # Several test files per perl process, with retries and isolation lists

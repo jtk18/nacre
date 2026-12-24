@@ -408,7 +408,10 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
     // comments, for every digest, in parallel.
     let names = fold.names;
     let resolve = |f: &str| -> PathBuf { names.path(&opts.base, f) };
-    let loaded: Vec<(String, Option<Structure>, Uncoverable, Option<String>)> = digest_order
+    type Loaded = (String, Option<Structure>, Uncoverable, Option<String>);
+    // A structure that can't be read is an error, as it is to `cover`:
+    // without it the file would drop out of the totals.
+    let loaded: Vec<Loaded> = digest_order
         .par_iter()
         .map(|digest| {
             let bd = &by_digest[digest];
@@ -419,25 +422,35 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
             };
             let mut st = None;
             let mut warn = None;
-            if structure_dirs.len() == 1 {
-                match Structure::read(&structure_dirs[0].join(digest)) {
-                    Ok(s) if valid(s.file.as_deref(), s.digest.as_deref()) => st = Some(s),
-                    Ok(_) => {
-                        warn = Some(format!("structure for {} is stale or unreadable", bd.name))
-                    }
-                    Err(_) => {}
+            let stale = || {
+                Some(format!(
+                    "{} has changed since its coverage was collected, or can't be read: left out",
+                    bd.name
+                ))
+            };
+            let there: Vec<PathBuf> = structure_dirs
+                .iter()
+                .map(|d| d.join(digest))
+                .filter(|p| p.exists())
+                .collect();
+            if there.is_empty() {
+                // each criterion warns below
+            } else if structure_dirs.len() == 1 {
+                let s = Structure::read(&there[0])?;
+                if valid(s.file.as_deref(), s.digest.as_deref()) {
+                    st = Some(s);
+                } else {
+                    warn = stale();
                 }
             } else {
                 // Structure::merge: structures are keyed by the file name
                 // they record and merged with _merge_hash(..., "noadd").
                 let mut by_name: Vec<(String, serde_json::Value)> = Vec::new();
-                for dir in &structure_dirs {
-                    let Ok(v) = Structure::read_value(&dir.join(digest)) else {
-                        continue;
-                    };
+                for path in &there {
+                    let v = Structure::read_value(path)?;
                     let file = v.get("file").and_then(|f| f.as_str()).map(String::from);
                     if !valid(file.as_deref(), v.get("digest").and_then(|d| d.as_str())) {
-                        warn = Some(format!("structure for {} is stale or unreadable", bd.name));
+                        warn = stale();
                         continue;
                     }
                     let file = file.unwrap_or_default();
@@ -454,9 +467,9 @@ pub fn load(opts: &LoadOptions) -> Result<(Cover, Diagnostics)> {
                 }
             }
             let unc = uncoverable::read_file(&resolve(&bd.name));
-            (digest.clone(), st, unc, warn)
+            Ok((digest.clone(), st, unc, warn))
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     // Map summed counts onto lines, per canonical file.
     type Part = (Option<Structure>, Uncoverable, HashMap<String, CritCounts>);

@@ -24,6 +24,9 @@ package Devel::Nacre::ForkCheck;
 # process goes to $NACRE_FORKCHECK_LOG:
 #   same <job> <pid> <script>
 #   DIFFERENT <job> <pid> <script>: <what> (kept <dir>)
+#   inactive <job> <pid> <script>
+# The last if the add-on leaves _report alone, as Accel does with versions of
+# B::Deparse it doesn't know: then there is nothing to compare.
 
 BEGIN {
   require Cwd;
@@ -51,9 +54,7 @@ sub import {
   (my $pm = "$addon.pm") =~ s{::}{/}g;
   require $pm;
   $With = \&Devel::Cover::_report;
-  die "Devel::Nacre::ForkCheck: $addon did not change Devel::Cover::_report"
-    . " (is it disabled here?)\n"
-    if $With == $Plain;
+  return _log("inactive") if $With == $Plain;
   $Addon = $addon;
   no warnings "redefine";
   *Devel::Cover::_report = \&check;
@@ -115,6 +116,16 @@ sub _canon {
   JSON::PP->new->canonical->encode($data);
 }
 
+# One line for this process in the log.
+sub _log {
+  my ($verdict, $what) = @_;
+  my $log = $ENV{NACRE_FORKCHECK_LOG} or return;
+  open my $l, ">>", $log or return;
+  print $l join(" ", $verdict, $ENV{NACRE_JOB} // "-", $$, $0), $what // "", "\n";
+  close $l;
+  return;
+}
+
 sub check {
   local $?;  # the exit status during END; waitpid below would overwrite it
   my $vars    = closed_over($Plain);
@@ -149,15 +160,7 @@ sub check {
   push @bad, "digests"
     if (_canon("$base/plain/digests") // "") ne (_canon("$base/with/digests") // "");
 
-  if (my $log = $ENV{NACRE_FORKCHECK_LOG}) {
-    my $label = join " ", $ENV{NACRE_JOB} // "-", $$, $0;
-    if (open my $l, ">>", $log) {
-      print $l @bad
-        ? "DIFFERENT $label: @bad (kept $base)\n"
-        : "same $label\n";
-      close $l;
-    }
-  }
+  @bad ? _log("DIFFERENT", ": @bad (kept $base)") : _log("same");
   File::Path::rmtree($base) unless @bad;
 
   $With->(@_);

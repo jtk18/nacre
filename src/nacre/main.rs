@@ -14,6 +14,7 @@ use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::merge;
 use nacre::dist;
 use nacre::report::{self, editor::Editor};
+use nacre::signals;
 use nacre::test_runner::{self, TestOptions};
 use opts::{
     Command, DeleteArgs, GcovWhen, MergeArgs, Opts, ReportArgs, ReportCmd, RunArgs, TestArgs,
@@ -28,6 +29,9 @@ fn main() -> ExitCode {
         Command::Delete(args) => do_delete(&args).map(|_| ExitCode::SUCCESS),
         Command::Compare(args) => compare::run(&args),
     };
+    if let Some(sig) = signals::caught() {
+        signals::die(sig);
+    }
     match result {
         Ok(code) => code,
         Err(e) => {
@@ -269,6 +273,13 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
     lo.extra = extra;
     lo.prefer_lib = args.prefer_lib;
     let (cover, diag) = db::load(&lo)?;
+    // pod is only collected where there is Pod::Coverage, and there `cover`
+    // counts it
+    let pod = args.pod
+        || cover
+            .files
+            .values()
+            .any(|f| f.pod.as_ref().is_some_and(|p| !p.is_empty()));
     let t_load = t0.elapsed();
 
     let stdout = std::io::stdout();
@@ -280,10 +291,9 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
             out.write_all(b"\n")?;
         }
     }
-    if args.verbose {
-        for w in &diag.warnings {
-            eprintln!("{w}");
-        }
+    // always: they say what the numbers leave out
+    for w in &diag.warnings {
+        eprintln!("{w}");
     }
     if let Some(into) = &args.write {
         let into = into.as_deref().unwrap_or(Path::new(&abs_db));
@@ -323,11 +333,21 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                 coverage: &show,
                 files: &files,
                 ignore_covered_err: args.ignore_covered_err,
-                pod: args.pod,
+                pod,
                 width: args.width,
             },
         );
         out.write_all(&report::perl_print_bytes(&table))?;
+    }
+    // Those that write files, and where
+    for r in &reports {
+        let dir = match r.as_str() {
+            "json" | "html" | "html-classic" | "vim" | "nvim" => Path::new(&outputdir),
+            "sonargeneric" if args.outputdir.is_none() => Path::new("cover_db"),
+            "sonargeneric" => Path::new(&outputdir),
+            _ => continue,
+        };
+        merge::allow_reports(dir)?;
     }
     for r in &reports {
         let mut page = None;
@@ -364,11 +384,8 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
             "json" => {
                 let path = format!("{outputdir}/cover.json");
                 writeln!(out, "JSON sent to {path}")?;
-                fs::write(
-                    &path,
-                    report::json(&cover, args.ignore_covered_err, args.pod),
-                )
-                .with_context(|| format!("writing {path}"))?;
+                fs::write(&path, report::json(&cover, args.ignore_covered_err, pod))
+                    .with_context(|| format!("writing {path}"))?;
             }
             "text" => {
                 let text = report::text::report(
@@ -390,13 +407,13 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         criteria: show.clone(),
                         files: Some(files.clone()),
                         ignore_covered_err: args.ignore_covered_err,
-                        pod: args.pod,
+                        pod,
                     },
                 );
                 // like the summary, report pod only when asked to
                 let show: Vec<String> = show
                     .iter()
-                    .filter(|c| *c != "pod" || args.pod)
+                    .filter(|c| *c != "pod" || pod)
                     .cloned()
                     .collect();
                 let path = report::html::write(
@@ -427,7 +444,7 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         // to the files selected
                         files: (!args.no_summary && !files.is_empty()).then(|| files.clone()),
                         ignore_covered_err: args.ignore_covered_err,
-                        pod: args.pod,
+                        pod,
                     },
                 );
                 let path = report::classic::write(
@@ -502,7 +519,7 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
                         criteria: wanted,
                         files: Some(files.clone()),
                         ignore_covered_err: args.ignore_covered_err,
-                        pod: args.pod,
+                        pod,
                     },
                 );
                 let dc_total = |f: &str| {
@@ -576,6 +593,17 @@ fn do_merge(args: &MergeArgs) -> Result<()> {
     Ok(())
 }
 
+/// Say so when a database's directory had other things in it.
+fn note_left(db: &Path, others: usize) {
+    if others > 0 {
+        eprintln!(
+            "nacre: {} has {others} other file{} in it, not deleted",
+            db.display(),
+            if others == 1 { "" } else { "s" }
+        );
+    }
+}
+
 fn do_delete(args: &DeleteArgs) -> Result<()> {
     // `cover` makes the first name absolute, and prints it so
     let first = args.dbs.first().map_or(Path::new("cover_db"), |d| d);
@@ -594,27 +622,22 @@ fn do_delete(args: &DeleteArgs) -> Result<()> {
             if !args.silent {
                 println!("Deleting database {}", db.display());
             }
-            merge::delete_db(db)?;
+            note_left(db, merge::delete_db(db)?);
         }
     }
     Ok(())
 }
 
 /// nacre's Perl modules in a temporary directory, removed on drop.
-pub struct PerlLib(pub PathBuf);
+pub struct PerlLib(pub PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
 impl PerlLib {
     pub fn new() -> Result<Self> {
-        let d = std::env::temp_dir().join(format!("nacre-lib-{}", std::process::id()));
-        test_runner::write_perl_lib(&d)?;
+        let tmp = test_runner::private_dir("nacre-lib-")?;
+        test_runner::write_perl_lib(tmp.path())?;
         // the real path, as Devel::Cover will record it (/var -> /private/var)
-        Ok(PerlLib(fs::canonicalize(&d).unwrap_or(d)))
-    }
-}
-
-impl Drop for PerlLib {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let real = fs::canonicalize(tmp.path())?;
+        Ok(PerlLib(real, tmp))
     }
 }
 
@@ -693,6 +716,7 @@ pub fn test_options(run: &RunArgs, tests: Vec<PathBuf>, lib: &PerlLib) -> Result
         retry_alone: !run.no_retry,
         mux_hook: run.mux_hook.clone(),
         dir: std::env::current_dir()?,
+        parts_dir: None,
     })
 }
 
@@ -735,13 +759,22 @@ pub fn batch_sensitive(results: &[test_runner::TestResult]) -> Vec<&test_runner:
 }
 
 /// An --isolation file putting these tests in processes of their own.
-pub fn isolation_file(tests: &[&test_runner::TestResult]) -> String {
-    let mut s = String::from(
+/// A list for --isolation of these tests, after what is in `old`.
+pub fn isolation_file(tests: &[&test_runner::TestResult], old: Option<String>) -> String {
+    let mut s = old.unwrap_or_else(|| {
         "# Tests that failed in a batch and passed on their own (nacre test --batch).\n\
-         # Use with --isolation FILE.\n",
-    );
+         # Use with --isolation FILE.\n"
+            .into()
+    });
+    if !s.is_empty() && !s.ends_with('\n') {
+        s.push('\n');
+    }
     for r in tests {
-        s.push_str(&format!("alone {}\n", r.test.display()));
+        let line = format!("alone {}", r.test.display());
+        if !s.lines().any(|l| l.trim() == line) {
+            s.push_str(&line);
+            s.push('\n');
+        }
     }
     s
 }
@@ -761,7 +794,7 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
                 db.display()
             );
         }
-        merge::delete_db(&db)?;
+        note_left(&db, merge::delete_db(&db)?);
     }
     let lib = PerlLib::new()?;
     let mut topts = test_options(&args.run, tests.clone(), &lib)?;
@@ -790,6 +823,8 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
             "ok".to_string()
         } else if r.timed_out {
             "FAILED (timeout)".to_string()
+        } else if let Some(e) = &r.tap_error {
+            format!("FAILED ({e})")
         } else {
             format!("FAILED (exit {:?}, {} failed)", r.exit, r.failed)
         };
@@ -800,13 +835,15 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
             r.duration.as_secs_f64(),
             width = width
         );
-        if !r.ok() && args.report.verbose {
+        if args.report.verbose && !r.ok() {
             println!("{}", r.output);
+        } else if !r.ok() {
+            print!("{}", r.diagnostics(100));
         }
         if r.batch_failed && args.report.verbose {
             println!("# its output in the batch:\n{}", r.batch_output);
         }
-    });
+    })?;
     let failed: Vec<_> = results.iter().filter(|r| !r.ok()).collect();
     let opaque = results.iter().filter(|r| r.opaque).count();
     println!(
@@ -841,8 +878,34 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
             println!("  batch-sensitive: {}", r.test.display());
         }
     }
+    let ended: Vec<_> = results
+        .iter()
+        .filter_map(|r| Some((r, r.ended_batch.as_ref()?)))
+        .collect();
+    if !ended.is_empty() {
+        println!(
+            "{} tests ended their batch's process early, for what they load can't be undone{}",
+            ended.len(),
+            if args.report.verbose {
+                ":"
+            } else {
+                " (-v lists them)"
+            }
+        );
+        if args.report.verbose {
+            for (r, why) in ended {
+                println!("  {}: {why}", r.test.display());
+            }
+        }
+    }
     if let Some(path) = &args.run.write_isolation {
-        fs::write(path, isolation_file(&sensitive))
+        // add to a list that is there: it may be the one for --isolation,
+        // with lines written by hand
+        let old = match fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            r => Some(r.with_context(|| format!("reading {}", path.display()))?),
+        };
+        fs::write(path, isolation_file(&sensitive, old))
             .with_context(|| format!("writing {}", path.display()))?;
     }
     if let Some(path) = &args.results {
@@ -853,19 +916,22 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         .with_context(|| format!("writing {}", path.display()))?;
     }
     if let Some(c) = &topts.check {
-        let log = fs::read_to_string(&c.log).unwrap_or_default();
-        let same = log.lines().filter(|l| l.starts_with("same ")).count();
-        let diff: Vec<&str> = log
-            .lines()
-            .filter(|l| l.starts_with("DIFFERENT "))
-            .collect();
-        println!(
-            "accelerator check: {} of {} processes identical{}",
-            same,
-            same + diff.len(),
-            if diff.is_empty() { "" } else { "; DIFFERENT:" }
-        );
-        for d in diff {
+        let log = test_runner::CheckLog::read(&c.log);
+        if log.off() {
+            println!("accelerator check: {}", test_runner::ACCEL_OFF);
+        } else {
+            println!(
+                "accelerator check: {} of {} processes identical{}",
+                log.same,
+                log.checked(),
+                if log.different.is_empty() {
+                    ""
+                } else {
+                    "; DIFFERENT:"
+                }
+            );
+        }
+        for d in &log.different {
             println!("  {d}");
         }
     }

@@ -30,6 +30,7 @@ corpus:
 # Differential test: nacre must match `cover` exactly.
 compare: build
 	scripts/fixtures.sh
+	scripts/batches.sh
 	scripts/xs.sh
 	@for d in $$(scripts/corpus.sh list); do \
 	  [ -d corpus/pristine/$$d ] || continue; \
