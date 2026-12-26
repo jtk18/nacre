@@ -23,6 +23,14 @@ steps 1 to 5 with a throwaway key, and so does starting the workflow by hand.
 
 Pre-releases (`v0.2.0-rc1`) are refused.
 
+## crates.io
+
+The package is `nacre-perl-cover`, because `nacre` there is an unrelated crate.
+The command and the library are still `nacre`. The workflow doesn't publish to
+crates.io: after the release, run `cargo publish --dry-run`, then
+`cargo publish`, from a clean checkout of the tag. A published version can be
+yanked but not replaced.
+
 ## Setting up, once
 
 **The signing key.** Everyone who adds the repository trusts it. Make it on a

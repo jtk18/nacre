@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
+    name = "nacre", // the package is nacre-perl-cover
     author,
     version,
     args_override_self = true,
@@ -435,4 +436,16 @@ pub struct CompareArgs {
     /// cover's syntax, e.g. "-select_re ^lib/ -coverage default,-time".
     #[arg(long, allow_hyphen_values = true, value_name = "ARGS")]
     pub cover_args: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// `--version` prints it, and packaging/test-install.sh checks that.
+    #[test]
+    fn the_command_is_nacre_whatever_the_package_is_called() {
+        assert_eq!(Opts::command().get_name(), "nacre");
+    }
 }

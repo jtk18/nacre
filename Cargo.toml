@@ -1,5 +1,7 @@
 [package]
-name = "nacre"
+# "nacre" on crates.io is an unrelated crate. The library and the command are
+# still called nacre.
+name = "nacre-perl-cover"
 version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/jtk18/nacre"
@@ -9,6 +11,8 @@ license = "MIT"
 readme = "README.md"
 keywords = ["perl", "coverage", "devel-cover", "sonarqube", "testing"]
 categories = ["development-tools::testing", "command-line-utilities"]
+# docs/experiments holds a patch to Devel::Cover, under Devel::Cover's licence.
+exclude = ["/.github", "/docs/experiments", "/packaging"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

@@ -341,7 +341,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nacre"
+name = "nacre-perl-cover"
 version = "0.1.0"
 dependencies = [
  "anyhow",
