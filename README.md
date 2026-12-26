@@ -183,6 +183,12 @@ HARNESS_PERL_SWITCHES=-MDevel::Cover prove -lr t
 nacre report
 ```
 
+`nacre test -h` lists the options briefly, `nacre test --help` in full.
+
+If there is a `blib/` directory, Devel::Cover tests the code in it even with
+`-l`, under `prove` too. `nacre test` warns when that code differs from
+`lib/`: build again, or add `--cover-options=-blib,0` to test `lib/`.
+
 `nacre compare` writes `report.md` and `report.json` with numbers only: no
 file or test names, so they are safe to share even for private code.
 

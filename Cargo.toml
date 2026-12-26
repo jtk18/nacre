@@ -22,7 +22,7 @@ path = "src/nacre/main.rs"
 
 [dependencies]
 anyhow = "1.0.79"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
 crossbeam = "0.8"
 libc = "0.2"
 md-5 = "0.10"

@@ -325,6 +325,12 @@ pub struct TestResult {
     pub test: PathBuf,
     pub job: usize,
     pub exit: Option<i32>,
+    /// The signal that killed it.
+    pub signal: Option<i32>,
+    /// Why there is neither, when nacre knows.
+    pub no_exit: Option<&'static str>,
+    /// It skipped all its tests; the reason it gave, which may be empty.
+    pub skipped: Option<String>,
     pub planned: Option<u64>,
     pub passed: u64,
     pub failed: u64,
@@ -377,6 +383,9 @@ impl TestResult {
             test,
             job,
             exit: None,
+            signal: None,
+            no_exit: None,
+            skipped: None,
             planned: None,
             passed: 0,
             failed: 0,
@@ -401,6 +410,64 @@ impl TestResult {
             && !self.bailed_out
             && self.tap_error.is_none()
             && self.planned.is_some_and(|p| p == self.passed + self.failed)
+    }
+
+    /// The result in a few words.
+    pub fn verdict(&self) -> String {
+        if self.ok() {
+            let mut s = match &self.skipped {
+                Some(why) if why.is_empty() => "skipped".to_string(),
+                Some(why) => format!("skipped: {why}"),
+                None => "ok".to_string(),
+            };
+            if self.batch_failed {
+                s += " (failed in a batch, passed on its own)";
+            }
+            return s;
+        }
+        let ran = self.passed + self.failed;
+        let tests = |n: u64| format!("{n} test{}", if n == 1 { "" } else { "s" });
+        let mut why: Vec<String> = Vec::new();
+        if self.timed_out {
+            why.push("timeout".into());
+        } else if let Some(sig) = self.signal {
+            why.push(format!("killed by {}", signals::name(sig)));
+        } else if self.not_run {
+            why.push("not run".into());
+        }
+        if self.bailed_out {
+            why.push("bailed out".into());
+        }
+        if self.failed > 0 {
+            why.push(format!("{} of {} failed", self.failed, tests(ran)));
+        }
+        why.extend(self.tap_error.clone());
+        match self.planned {
+            Some(p) if p != ran && why.is_empty() => {
+                why.push(format!("planned {}, ran {ran}", tests(p)));
+            }
+            None if self.exit == Some(0) && !self.opaque && why.is_empty() => {
+                why.push(
+                    if ran == 0 {
+                        "no tests in its output"
+                    } else {
+                        "no plan"
+                    }
+                    .into(),
+                );
+            }
+            _ => {}
+        }
+        // Test::More exits with the number of failures
+        let told = |e: i32| e == 0 || self.failed > 0 && e as u64 == self.failed;
+        match self.exit {
+            Some(e) if why.is_empty() || !told(e) && self.failed > 0 => {
+                why.push(format!("exit status {e}"));
+            }
+            None if why.is_empty() => why.push(self.no_exit.unwrap_or("no exit status").into()),
+            _ => {}
+        }
+        format!("FAILED ({})", why.join(", "))
     }
 }
 
@@ -529,37 +596,122 @@ fn taint_switches(switches: &[String]) -> Vec<String> {
     v
 }
 
-/// The switches that set up coverage (and nacre's add-ons) in a test perl.
-/// All in one -M: see Devel::Nacre::Cover.
-pub fn coverage_switches(opts: &TestOptions) -> Vec<String> {
-    let Some(db) = &opts.cover_db else {
-        return Vec::new();
-    };
-    let mut addons = String::new();
-    if let Some(c) = &opts.check {
-        addons += &format!("+Devel::Nacre::ForkCheck={}", c.addon);
-    } else if opts.accel {
-        addons += "+Devel::Nacre::Accel";
-    }
-    if opts.parts() {
-        // last: it goes around the others
-        addons += "+Devel::Nacre::Parts";
-    }
-    let mut v = Vec::new();
-    let mut arg = match &opts.nacre_lib {
-        Some(lib) if !addons.is_empty() => {
-            v.push(format!("-I{}", lib.display()));
-            format!("-MDevel::Nacre::Cover=Devel::Cover{addons},")
+/// What sets up coverage (and nacre's add-ons) in a test perl.
+struct Coverage {
+    /// where the add-ons are
+    lib: Option<PathBuf>,
+    module: String,
+    options: String,
+}
+
+impl Coverage {
+    fn new(opts: &TestOptions) -> Option<Self> {
+        let db = opts.cover_db.as_ref()?;
+        let mut addons = String::new();
+        if let Some(c) = &opts.check {
+            addons += &format!("+Devel::Nacre::ForkCheck={}", c.addon);
+        } else if opts.accel {
+            addons += "+Devel::Nacre::Accel";
         }
-        _ => "-MDevel::Cover=".into(),
-    };
-    arg += &format!("-db,{},-silent,1", db.display());
-    for o in &opts.cover_options {
-        arg.push(',');
-        arg.push_str(o);
+        if opts.parts() {
+            // last: it goes around the others
+            addons += "+Devel::Nacre::Parts";
+        }
+        let lib = opts.nacre_lib.clone().filter(|_| !addons.is_empty());
+        let mut options = format!("-db,{},-silent,1", db.display());
+        for o in &opts.cover_options {
+            options.push(',');
+            options.push_str(o);
+        }
+        Some(Coverage {
+            module: match lib {
+                Some(_) => format!("Devel::Nacre::Cover=Devel::Cover{addons}"),
+                None => "Devel::Cover".into(),
+            },
+            lib,
+            options,
+        })
     }
-    v.push(arg);
-    v
+
+    /// As switches, all in one -M: see Devel::Nacre::Cover.
+    fn switches(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        v.extend(self.lib.iter().map(|l| format!("-I{}", l.display())));
+        let sep = if self.lib.is_some() { ',' } else { '=' };
+        v.push(format!("-M{}{sep}{}", self.module, self.options));
+        v
+    }
+}
+
+/// Set up `cmd`, a --runner, to give its perls these switches. It gets them
+/// in one variable, which it splits at blanks, as `prove` does. Paths can
+/// have blanks in them too, so what does goes by way of the environment.
+/// Returns directories to put on $PERL5LIB.
+fn runner_switches(cmd: &mut Command, opts: &TestOptions, cover: Option<&Coverage>) -> Vec<String> {
+    let blank = |s: &str| s.contains(char::is_whitespace);
+    let mut switches: Vec<String> = opts.switches.clone();
+    if let Some(c) = cover {
+        if blank(&c.options) {
+            switches.extend(c.lib.iter().map(|l| format!("-I{}", l.display())));
+            switches.push(format!("-M{}", c.module));
+            let mut options = c.options.clone();
+            if let Ok(own) = std::env::var("DEVEL_COVER_OPTIONS") {
+                options = format!("{options},{own}");
+            }
+            cmd.env("DEVEL_COVER_OPTIONS", options);
+        } else {
+            switches.extend(c.switches());
+        }
+    }
+    let (dirs, switches): (Vec<String>, Vec<String>) = switches
+        .into_iter()
+        .partition(|s| s.starts_with("-I") && blank(s));
+    cmd.env("NACRE_PERL_SWITCHES", switches.join(" "));
+    cmd.env("HARNESS_PERL_SWITCHES", switches.join(" "));
+    dirs.iter().map(|d| d[2..].to_string()).collect()
+}
+
+/// Before anything is deleted or run: is there a perl, and has it got what
+/// collecting coverage takes? If not, one message is better than the same one
+/// from every test. `tip` is added when something isn't installed.
+pub fn preflight(opts: &TestOptions, tip: &str) -> Result<()> {
+    if opts.runner.is_some() {
+        return Ok(()); // which perl is its business
+    }
+    const LOAD: &str = r#"
+        for my $m (qw( Devel/Cover/DB.pm JSON/MaybeXS.pm )) {
+            next if eval { require $m };
+            print $@ =~ /^Can't locate \Q$m\E / ? "missing $m\n" : "broken $m $@";
+            last;
+        }"#;
+    let perl = opts.perl.to_string_lossy();
+    let out = Command::new(&opts.perl)
+        .args(&opts.switches)
+        .arg("-e")
+        .arg(if opts.cover_db.is_some() { LOAD } else { "1" })
+        .env("DEVEL_COVER_DB_FORMAT", "JSON")
+        .current_dir(&opts.dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("can't run the perl {perl:?}"))?;
+    let out = String::from_utf8_lossy(&out.stdout);
+    let module = |m: &str| match m {
+        "Devel/Cover/DB.pm" => "Devel::Cover",
+        _ => "JSON::MaybeXS",
+    };
+    if let Some(m) = out.lines().find_map(|l| l.strip_prefix("missing ")) {
+        bail!(
+            "{perl} can't find {}, which collecting coverage needs. Install it for that perl, \
+             for example with `cpanm Devel::Cover JSON::MaybeXS`{tip}",
+            module(m)
+        );
+    }
+    if let Some(at) = out.find("broken ") {
+        let (m, why) = out[at + 7..].split_once(' ').unwrap_or_default();
+        bail!("{perl} can't load {}: {}", module(m), why.trim_end());
+    }
+    Ok(())
 }
 
 fn token() -> String {
@@ -570,7 +722,10 @@ fn token() -> String {
 }
 
 fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command> {
-    let cover = coverage_switches(opts);
+    let cover = Coverage::new(opts);
+    let cover_switches = cover.as_ref().map(Coverage::switches).unwrap_or_default();
+    // directories for $PERL5LIB, besides those in opts.switches
+    let mut dirs = Vec::new();
     let mut cmd;
     if let Some(runner) = &opts.runner {
         cmd = Command::new("sh");
@@ -578,10 +733,7 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
             .arg(runner)
             .arg("nacre-batch")
             .args(&job.tests);
-        let mut sw = opts.switches.clone();
-        sw.extend(cover);
-        cmd.env("NACRE_PERL_SWITCHES", sw.join(" "));
-        cmd.env("HARNESS_PERL_SWITCHES", sw.join(" "));
+        dirs = runner_switches(&mut cmd, opts, cover.as_ref());
         cmd.env("NACRE_PERL", &opts.perl);
     } else if job.tests.len() == 1 {
         cmd = Command::new(&opts.perl);
@@ -589,7 +741,7 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
         sw.extend(opts.switches.iter().cloned());
         cmd.args(&sw);
         cmd.args(taint_switches(&sw));
-        cmd.args(&cover);
+        cmd.args(&cover_switches);
         cmd.arg(&job.tests[0]);
     } else {
         let Some(lib) = &opts.nacre_lib else {
@@ -597,7 +749,7 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
         };
         cmd = Command::new(&opts.perl);
         cmd.args(&opts.switches);
-        cmd.args(&cover);
+        cmd.args(&cover_switches);
         cmd.arg(format!("-I{}", lib.display()));
         cmd.arg("-MDevel::Nacre::Mux");
         cmd.arg("-e").arg("Devel::Nacre::Mux::main()");
@@ -619,8 +771,14 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
     let mut lib: Vec<OsString> = opts
         .switches
         .iter()
-        .filter_map(|s| s.strip_prefix("-I").map(OsString::from))
+        .filter_map(|s| s.strip_prefix("-I"))
+        .map(OsString::from)
         .collect();
+    for d in dirs.into_iter().map(OsString::from) {
+        if !lib.contains(&d) {
+            lib.push(d);
+        }
+    }
     if !lib.is_empty() {
         lib.extend(std::env::var_os("PERL5LIB").filter(|l| !l.is_empty()));
         cmd.env("PERL5LIB", lib.join(std::ffi::OsStr::new(":")));
@@ -658,11 +816,24 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
 /// resource use.
 pub struct Finished {
     pub exit: Option<i32>,
+    /// the signal that killed it
+    pub signal: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub timed_out: bool,
     pub usage: Usage,
     pub wall: Duration,
+}
+
+impl Finished {
+    /// How it ended, to follow "the process".
+    fn ending(&self) -> String {
+        match (self.exit, self.signal) {
+            (Some(code), _) => format!("exited with status {code}"),
+            (None, Some(sig)) => format!("was killed by {}", signals::name(sig)),
+            (None, None) => "ended".into(),
+        }
+    }
 }
 
 /// Spawn `cmd` (its stdout/stderr should be piped) and wait for it,
@@ -776,7 +947,12 @@ fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<Strin
             None => {
                 let since = Duration::from_millis(last.load(Ordering::Relaxed));
                 if let Some(sig) = signals::caught() {
-                    signal_group(sig);
+                    // SIGPIPE is about nacre's output, not theirs
+                    signal_group(if sig == libc::SIGPIPE {
+                        libc::SIGTERM
+                    } else {
+                        sig
+                    });
                     stopping = Some((Instant::now(), INTERRUPT_GRACE));
                 } else if timeout.is_some_and(|t| start.elapsed().saturating_sub(since) > t) {
                     timed_out = true;
@@ -801,6 +977,7 @@ fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<Strin
     };
     let wall = start.elapsed();
     let exit = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+    let signal = libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
     // Processes the test left behind may still hold the pipes open.
     let linger = Instant::now() + timeout.map_or(LINGER, |t| t.min(LINGER));
     let finished = |until: Instant| {
@@ -821,6 +998,7 @@ fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<Strin
     drop(child); // already reaped by wait4
     Finished {
         exit,
+        signal,
         stdout: out.take(),
         stderr: err.take(),
         timed_out,
@@ -897,6 +1075,7 @@ fn split_mux_output(
             last_at = i.parse().ok().filter(|&i: &usize| i < results.len());
             if let Some(i) = last_at {
                 results[i].exit = f.exit;
+                results[i].signal = f.signal;
                 seen_end[i] = true;
                 if i + 1 < results.len() {
                     results[i].ended_batch = Some(why.to_string());
@@ -922,18 +1101,20 @@ fn split_mux_output(
                 if f.timed_out {
                     "was stopped (another test's timeout)".to_string()
                 } else {
-                    format!("exited ({:?})", f.exit)
+                    f.ending()
                 }
             ));
         } else if !seen_end[i] {
             r.exit = None;
+            r.signal = f.signal;
+            r.no_exit = Some("it ended its batch's process");
             r.timed_out = f.timed_out;
             r.output.push_str(&if f.timed_out {
                 "\n# nacre: timeout: the batch process was stopped during this test\n".to_string()
             } else {
                 format!(
-                    "\n# nacre: the batch process exited ({:?}) before this test finished\n",
-                    f.exit
+                    "\n# nacre: the batch process {} before this test finished\n",
+                    f.ending()
                 )
             });
         }
@@ -943,9 +1124,10 @@ fn split_mux_output(
     if last_at.is_none() && seen_end.iter().all(|e| *e) && f.exit != Some(0) {
         for r in &mut results {
             r.exit = f.exit;
+            r.signal = f.signal;
             r.output.push_str(&format!(
-                "\n# nacre: the batch process exited ({:?}) after all its tests\n",
-                f.exit
+                "\n# nacre: the batch process {} after all its tests\n",
+                f.ending()
             ));
         }
     }
@@ -1045,6 +1227,7 @@ fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reache
             .map(|t| {
                 let mut r = TestResult::new(t.clone(), job.id);
                 r.output = msg.clone();
+                r.no_exit = Some("not started");
                 r
             })
             .collect();
@@ -1063,7 +1246,10 @@ fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reache
     }
     let child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return failed(format!("failed to start job {}: {e}", job.id)),
+        Err(e) => {
+            let program = cmd.get_program().to_string_lossy();
+            return failed(format!("can't run {program}: {e}"));
+        }
     };
     let batched = opts.runner.is_none() && job.tests.len() > 1;
     let progress = batched.then(|| format!("# nacre-mux {tok} "));
@@ -1085,6 +1271,7 @@ fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reache
         let mut r = TestResult::new(name, job.id);
         r.opaque = true;
         r.exit = f.exit;
+        r.signal = f.signal;
         r.timed_out = f.timed_out;
         r.duration = wall;
         r.output = format!("{stdout}{}", String::from_utf8_lossy(&f.stderr));
@@ -1096,6 +1283,7 @@ fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reache
     }
     let mut r = TestResult::new(job.tests[0].clone(), job.id);
     r.exit = f.exit;
+    r.signal = f.signal;
     r.timed_out = f.timed_out;
     parse_tap(&stdout, &mut r);
     r.output = format!("{stdout}{}", String::from_utf8_lossy(&f.stderr));
@@ -1114,6 +1302,8 @@ fn parse_tap(stdout: &str, r: &mut TestResult) {
     // a `#` that isn't escaped
     static TODO: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^[^\\#]*(?:\\.[^\\#]*)*#\s*TODO\b").unwrap());
+    static SKIP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^1\.\.0+\s*(?:#\s*skip\S*\s*(.*))?$").unwrap());
     let mut plan_after_tests = false;
     let mut wrong = |what: String| {
         r.tap_error.get_or_insert(what);
@@ -1128,6 +1318,10 @@ fn parse_tap(stdout: &str, r: &mut TestResult) {
                 wrong("more than one plan".into());
             }
             r.planned = n.parse().ok();
+            r.skipped = SKIP.captures(line).map(|c| {
+                let why = c.get(1).map_or("", |w| w.as_str());
+                why.trim().to_string()
+            });
             plan_after_tests = r.passed + r.failed > 0;
         } else if let Some(c) = TEST.captures(line) {
             let count = r.passed + r.failed + 1;
@@ -1355,6 +1549,90 @@ mod tests {
     }
 
     #[test]
+    fn verdicts() {
+        let verdict = |tap: &str, exit: Option<i32>, signal: Option<i32>| {
+            let mut r = TestResult::new("x.t".into(), 0);
+            (r.exit, r.signal) = (exit, signal);
+            parse_tap(tap, &mut r);
+            r.verdict()
+        };
+        for (tap, exit, signal, want) in [
+            ("1..1\nok 1\n", Some(0), None, "ok"),
+            ("1..0 # SKIP no db\n", Some(0), None, "skipped: no db"),
+            ("1..0\n", Some(0), None, "skipped"),
+            (
+                "1..2\nok 1\nnot ok 2\n",
+                Some(1),
+                None,
+                "FAILED (1 of 2 tests failed)",
+            ),
+            (
+                "not ok 1\n",
+                Some(255),
+                None,
+                "FAILED (1 of 1 test failed, exit status 255)",
+            ),
+            (
+                "1..3\nok 1\n",
+                Some(255),
+                None,
+                "FAILED (planned 3 tests, ran 1)",
+            ),
+            ("ok 1\n", Some(0), None, "FAILED (no plan)"),
+            ("", Some(0), None, "FAILED (no tests in its output)"),
+            ("", Some(2), None, "FAILED (exit status 2)"),
+            ("1..1\nok 1\n", Some(3), None, "FAILED (exit status 3)"),
+            (
+                "ok 1\n",
+                None,
+                Some(libc::SIGSEGV),
+                "FAILED (killed by SIGSEGV)",
+            ),
+            ("Bail out!  no\n", Some(255), None, "FAILED (bailed out)"),
+        ] {
+            assert_eq!(verdict(tap, exit, signal), want, "{tap:?}");
+        }
+    }
+
+    /// A --runner splits its switches at blanks.
+    #[test]
+    fn no_blanks_in_a_runners_switches() {
+        let opts = TestOptions {
+            tests: Vec::new(),
+            jobs: 1,
+            perl: "perl".into(),
+            switches: vec!["-I/my dist/lib".into(), "-I/other".into()],
+            cover_db: Some("/my dist/cover_db".into()),
+            cover_options: Vec::new(),
+            nacre_lib: Some("/tmp/nacre-lib".into()),
+            accel: true,
+            check: None,
+            batch: 2,
+            isolation: Isolation::default(),
+            runner: Some("true".into()),
+            tmpdir_per_job: false,
+            timeout: None,
+            mux_hook: None,
+            retry_alone: true,
+            dir: ".".into(),
+            parts_dir: None,
+        };
+        let mut cmd = Command::new("true");
+        let dirs = runner_switches(&mut cmd, &opts, Coverage::new(&opts).as_ref());
+        assert_eq!(dirs, ["/my dist/lib"]);
+        let env = |k: &str| {
+            let (_, v) = cmd.get_envs().find(|(n, _)| *n == k).unwrap();
+            v.unwrap().to_str().unwrap().to_string()
+        };
+        assert_eq!(
+            env("NACRE_PERL_SWITCHES"),
+            "-I/other -I/tmp/nacre-lib \
+             -MDevel::Nacre::Cover=Devel::Cover+Devel::Nacre::Accel+Devel::Nacre::Parts"
+        );
+        assert!(env("DEVEL_COVER_OPTIONS").starts_with("-db,/my dist/cover_db,-silent,1"));
+    }
+
+    #[test]
     fn batch_size_shrinks_for_small_suites() {
         // 10,000 tests, 16 processes: as asked
         assert_eq!(effective_batch(10_000, 50, 16), 50);
@@ -1431,6 +1709,7 @@ mod tests {
                    # nacre-mux TOK begin 2\n1..1\n";
         let f = Finished {
             exit: Some(255),
+            signal: None,
             stdout: Vec::new(),
             stderr: b"boom\n".to_vec(),
             timed_out: false,

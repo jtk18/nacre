@@ -14,6 +14,7 @@ use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::merge;
 use nacre::dist;
 use nacre::report::{self, editor::Editor};
+use nacre::say;
 use nacre::signals;
 use nacre::test_runner::{self, TestOptions};
 use opts::{
@@ -27,23 +28,40 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let opts = Opts::parse_from(cover_compat(std::env::args().collect()));
-    let result = match opts.command {
+    let command = match opts.command {
+        // cover_compat has turned `nacre cover` into another command, unless
+        // something came before "cover"
+        Command::Cover { args } => {
+            let argv = ["nacre", "cover"].map(String::from).into_iter();
+            Opts::parse_from(cover_compat(argv.chain(args).collect())).command
+        }
+        c => c,
+    };
+    let result = match command {
         Command::Report(cmd) => do_cover(cmd),
         Command::Test(args) => do_test(&args),
         Command::Merge(args) => do_merge(&args).map(|_| ExitCode::SUCCESS),
         Command::Delete(args) => do_delete(&args).map(|_| ExitCode::SUCCESS),
         Command::Compare(args) => compare::run(&args),
+        Command::Cover { .. } => unreachable!("cover_compat rewrites it"),
     };
     if let Some(sig) = signals::caught() {
         signals::die(sig);
     }
     match result {
         Ok(code) => code,
+        // `nacre report | head`
+        Err(e) if broken_pipe(&e) => signals::die(libc::SIGPIPE),
         Err(e) => {
             eprintln!("nacre: {e:#}");
             ExitCode::from(2)
         }
     }
+}
+
+fn broken_pipe(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
 }
 
 /// `nacre cover <cover's options>`: accept `cover`'s Getopt::Long spelling
@@ -330,6 +348,12 @@ pub fn do_report(args: &ReportArgs, dbs: &[PathBuf]) -> Result<()> {
         ignore_re: args.ignore_re.clone(),
     };
     let files = filter.files(&cover, &args.db.base)?;
+    if files.is_empty() && !cover.files.is_empty() {
+        eprintln!(
+            "nacre: --select and --ignore leave no file of the database to report on. \
+             The summary table is of all of them, as `cover`'s is"
+        );
+    }
 
     if !args.no_summary {
         let table = report::text_summary(
@@ -582,9 +606,9 @@ fn do_merge(args: &MergeArgs) -> Result<()> {
     let t0 = Instant::now();
     let stats = nacre::cover::merge::merge_runs(&args.db.path(), args.dry_run)?;
     for f in &stats.changed_files {
-        println!("Devel::Cover: Deleting old coverage for changed file {f}");
+        say!("Devel::Cover: Deleting old coverage for changed file {f}");
     }
-    println!(
+    say!(
         "{} {} runs into {} in {:.3}s",
         if args.dry_run {
             "Would merge"
@@ -616,7 +640,7 @@ fn do_delete(args: &DeleteArgs) -> Result<()> {
     for db in std::iter::once(&first).chain(args.dbs.iter().skip(1)) {
         if !merge::is_valid(db) {
             if !args.silent {
-                println!(
+                say!(
                     "Devel::Cover: {} is an invalid database - ignoring",
                     db.display()
                 );
@@ -625,7 +649,7 @@ fn do_delete(args: &DeleteArgs) -> Result<()> {
         }
         if db.exists() {
             if !args.silent {
-                println!("Deleting database {}", db.display());
+                say!("Deleting database {}", db.display());
             }
             note_left(db, merge::delete_db(db)?);
         }
@@ -658,20 +682,84 @@ pub fn select_tests(run: &RunArgs) -> Result<Vec<PathBuf>> {
             .collect(),
         None => {
             let roots = if run.tests.is_empty() {
+                if !Path::new("t").exists() {
+                    anyhow::bail!(
+                        "there is no t directory here. Run nacre in the distribution's \
+                         top directory, or name the tests to run"
+                    );
+                }
                 vec![PathBuf::from("t")]
             } else {
                 run.tests.clone()
             };
-            test_runner::discover(&roots)?
+            // to a --runner they may be something other than files
+            if let Some(p) = roots.iter().find(|p| run.runner.is_none() && !p.exists()) {
+                anyhow::bail!("no such test file or directory: {}", p.display());
+            }
+            let found = test_runner::discover(&roots)?;
+            if found.is_empty() {
+                let names: Vec<_> = roots.iter().map(|p| p.display().to_string()).collect();
+                anyhow::bail!("no tests: there are no *.t files in {}", names.join(", "));
+            }
+            found
         }
     };
+    let all = tests.len();
     let skip = run
         .skip
         .iter()
         .map(|p| test_runner::Pattern::new(p))
         .collect::<Result<Vec<_>>>()?;
     tests.retain(|t| !skip.iter().any(|p| p.matches(t)));
+    if tests.is_empty() {
+        match &run.test_list {
+            Some(list) if all == 0 => anyhow::bail!("no tests: {} names none", list.display()),
+            _ => anyhow::bail!("no tests: --skip leaves out all {all}"),
+        }
+    }
     Ok(tests)
+}
+
+/// Devel::Cover puts blib/ before everything else on @INC when there is one,
+/// whatever -l says, under `prove` too. If it isn't up to date, that is old
+/// code being tested, and the tests may well pass. Returns what to say.
+pub fn stale_blib(run: &RunArgs) -> Option<String> {
+    let told = run.cover_options.as_deref().unwrap_or_default();
+    if run.blib || told.contains("-blib") {
+        return None;
+    }
+    let (built, source) = (Path::new("blib/lib"), Path::new("lib"));
+    if !built.is_dir() {
+        return None;
+    }
+    let mut stale: Vec<PathBuf> = Vec::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(dir) = dirs.pop() {
+        for e in fs::read_dir(source.join(&dir)).ok()?.flatten() {
+            let file = dir.join(e.file_name());
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                dirs.push(file);
+            } else if file.extension().is_some_and(|x| x == "pm" || x == "pl") {
+                let (new, old) = (fs::read(source.join(&file)), fs::read(built.join(&file)));
+                if matches!((new, old), (Ok(new), Ok(old)) if new != old) {
+                    stale.push(source.join(file));
+                }
+            }
+        }
+    }
+    stale.sort();
+    let first = stale.first()?.display();
+    let what = match stale.len() {
+        1 => format!("{first} has"),
+        2 => format!("{first} and another file have"),
+        n => format!("{first} and {} others have", n - 1),
+    };
+    Some(format!(
+        "nacre: warning: this tests the code in blib/, not in lib/, for Devel::Cover uses \
+         blib/ when there is one, and {what} changed since it was built. \
+         Build again (`make` or `./Build`), or add --cover-options=-blib,0 to test lib/"
+    ))
 }
 
 /// Runner options from the command line (coverage off; callers set it).
@@ -745,6 +833,8 @@ pub fn results_json(
             "ok": r.ok(),
             "job": r.job,
             "exit": r.exit,
+            "signal": r.signal.map(signals::name),
+            "skipped": r.skipped,
             "planned": r.planned,
             "passed": r.passed,
             "failed": r.failed,
@@ -791,6 +881,10 @@ pub fn fmt_bytes(b: u64) -> String {
 fn do_test(args: &TestArgs) -> Result<ExitCode> {
     let tests = select_tests(&args.run)?;
     let db = std::env::current_dir()?.join(args.report.db.path());
+    let lib = PerlLib::new()?;
+    let mut topts = test_options(&args.run, tests.clone(), &lib)?;
+    topts.cover_db = (!args.no_cover).then(|| db.clone());
+    test_runner::preflight(&topts, ", or use --no-cover to run the tests without it")?;
     if !args.no_cover && !args.keep_db && db.exists() {
         if !merge::is_valid(&db) {
             anyhow::bail!(
@@ -801,10 +895,7 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         }
         note_left(&db, merge::delete_db(&db)?);
     }
-    let lib = PerlLib::new()?;
-    let mut topts = test_options(&args.run, tests.clone(), &lib)?;
     if !args.no_cover {
-        topts.cover_db = Some(db.clone());
         topts.accel = !args.no_accel;
         if args.check_accel {
             fs::create_dir_all(&db)?;
@@ -815,6 +906,11 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         }
     }
 
+    let stale = stale_blib(&args.run).filter(|_| !args.no_cover);
+    if let Some(warning) = &stale {
+        eprintln!("{warning}");
+    }
+
     let width = tests
         .iter()
         .map(|t| t.display().to_string().len())
@@ -822,37 +918,30 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         .unwrap_or(0)
         .min(70);
     let (results, stats) = test_runner::run(&topts, |r| {
-        let status = if r.ok() && r.batch_failed {
-            "ok (failed in a batch, passed on its own)".to_string()
-        } else if r.ok() {
-            "ok".to_string()
-        } else if r.timed_out {
-            "FAILED (timeout)".to_string()
-        } else if let Some(e) = &r.tap_error {
-            format!("FAILED ({e})")
-        } else {
-            format!("FAILED (exit {:?}, {} failed)", r.exit, r.failed)
-        };
-        println!(
+        say!(
             "{:<width$} .. {} {:>6.2}s",
             r.test.display(),
-            status,
+            r.verdict(),
             r.duration.as_secs_f64(),
             width = width
         );
         if args.report.verbose && !r.ok() {
-            println!("{}", r.output);
+            say!("{}", r.output);
         } else if !r.ok() {
-            print!("{}", r.diagnostics(100));
+            signals::print(format_args!("{}", r.diagnostics(100)));
         }
         if r.batch_failed && args.report.verbose {
-            println!("# its output in the batch:\n{}", r.batch_output);
+            say!("# its output in the batch:\n{}", r.batch_output);
         }
     })?;
     let failed: Vec<_> = results.iter().filter(|r| !r.ok()).collect();
+    let skipped = results
+        .iter()
+        .filter(|r| r.ok() && r.skipped.is_some())
+        .count();
     let opaque = results.iter().filter(|r| r.opaque).count();
-    println!(
-        "{} test files, {} {}failed; {} processes; {:.2}s wall, {:.2}s CPU, peak RSS {}",
+    say!(
+        "{} test files, {} {}failed{}; {} processes; {:.2}s wall, {:.2}s CPU, peak RSS {}",
         tests.len(),
         failed.len(),
         if opaque > 0 {
@@ -860,17 +949,25 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         } else {
             ""
         },
+        match skipped {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        },
         stats.processes,
         stats.wall.as_secs_f64(),
         stats.cpu(),
         fmt_bytes(stats.max_rss)
     );
     for f in &failed {
-        println!("  failed: {}", f.test.display());
+        say!("  failed: {}", f.test.display());
+    }
+    // again, if the first one is likely to have gone off the screen
+    if let Some(warning) = stale.filter(|_| tests.len() > 20) {
+        eprintln!("{warning}");
     }
     let sensitive = batch_sensitive(&results);
     if !sensitive.is_empty() {
-        println!(
+        say!(
             "{} tests failed in a batch but passed on their own (batch-sensitive){}",
             sensitive.len(),
             if args.run.write_isolation.is_some() {
@@ -880,7 +977,7 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
             }
         );
         for r in &sensitive {
-            println!("  batch-sensitive: {}", r.test.display());
+            say!("  batch-sensitive: {}", r.test.display());
         }
     }
     let ended: Vec<_> = results
@@ -888,7 +985,7 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         .filter_map(|r| Some((r, r.ended_batch.as_ref()?)))
         .collect();
     if !ended.is_empty() {
-        println!(
+        say!(
             "{} tests ended their batch's process early, for what they load can't be undone{}",
             ended.len(),
             if args.report.verbose {
@@ -899,7 +996,7 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
         );
         if args.report.verbose {
             for (r, why) in ended {
-                println!("  {}: {why}", r.test.display());
+                say!("  {}: {why}", r.test.display());
             }
         }
     }
@@ -923,9 +1020,9 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
     if let Some(c) = &topts.check {
         let log = test_runner::CheckLog::read(&c.log);
         if log.off() {
-            println!("accelerator check: {}", test_runner::ACCEL_OFF);
+            say!("accelerator check: {}", test_runner::ACCEL_OFF);
         } else {
-            println!(
+            say!(
                 "accelerator check: {} of {} processes identical{}",
                 log.same,
                 log.checked(),
@@ -937,10 +1034,18 @@ fn do_test(args: &TestArgs) -> Result<ExitCode> {
             );
         }
         for d in &log.different {
-            println!("  {d}");
+            say!("  {d}");
         }
     }
 
+    // nobody reads what comes next
+    if signals::caught().is_some() {
+        return Ok(ExitCode::FAILURE);
+    }
+    if !args.no_cover && !db.is_dir() {
+        eprintln!("nacre: no test got as far as writing any coverage, so there is no report");
+        return Ok(ExitCode::from(if failed.is_empty() { 2 } else { 1 }));
+    }
     if !args.no_cover {
         let mut rargs = args.report.clone();
         rargs.db.db = Some(db);

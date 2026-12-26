@@ -20,6 +20,37 @@ pub fn caught() -> Option<i32> {
     Some(CAUGHT.load(Ordering::SeqCst)).filter(|s| *s != 0)
 }
 
+/// Stop as if by this signal, which nacre noticed in some other way.
+pub fn stop(sig: i32) {
+    let _ = CAUGHT.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// What people call a signal.
+pub fn name(sig: i32) -> String {
+    let known = [
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGILL, "SIGILL"),
+        (libc::SIGTRAP, "SIGTRAP"),
+        (libc::SIGABRT, "SIGABRT"),
+        (libc::SIGBUS, "SIGBUS"),
+        (libc::SIGFPE, "SIGFPE"),
+        (libc::SIGKILL, "SIGKILL"),
+        (libc::SIGSEGV, "SIGSEGV"),
+        (libc::SIGPIPE, "SIGPIPE"),
+        (libc::SIGALRM, "SIGALRM"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGUSR1, "SIGUSR1"),
+        (libc::SIGUSR2, "SIGUSR2"),
+        (libc::SIGXCPU, "SIGXCPU"),
+    ];
+    match known.iter().find(|(n, _)| *n == sig) {
+        Some((_, name)) => name.to_string(),
+        None => format!("signal {sig}"),
+    }
+}
+
 /// Asked more than once: don't wait for anything.
 pub fn insisted() -> bool {
     TIMES.load(Ordering::SeqCst) > 1
@@ -70,4 +101,23 @@ pub fn die(sig: i32) -> ! {
         libc::raise(sig);
     }
     std::process::exit(128 + sig)
+}
+
+/// Print to stdout. When nobody reads that any more (`nacre test | head`),
+/// stop as other programs do, but not before the tests have been stopped.
+pub fn print(what: std::fmt::Arguments) {
+    use std::io::Write;
+    match std::io::stdout().write_fmt(what) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => stop(libc::SIGPIPE),
+        Err(e) => panic!("failed printing to stdout: {e}"),
+    }
+}
+
+/// `println!`, by way of [`print`].
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => {
+        $crate::signals::print(format_args!("{}\n", format_args!($($arg)*)))
+    };
 }

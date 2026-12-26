@@ -459,3 +459,182 @@ fn an_isolation_list_is_added_to() {
         );
     }
 }
+
+/// As near to Devel::Cover as is needed to get past the first check.
+fn pretend_devel_cover(dir: &Path, db: &str) -> std::path::PathBuf {
+    let inc = dir.join("inc");
+    for (name, src) in [
+        ("Devel/Cover.pm", "package Devel::Cover; sub import {} 1;"),
+        ("Devel/Cover/DB.pm", db),
+        ("JSON/MaybeXS.pm", "package JSON::MaybeXS; 1;"),
+    ] {
+        let file = inc.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, src).unwrap();
+    }
+    inc
+}
+
+const OK: &str = "print qq{1..1\\nok 1\\n}";
+
+/// One message that says what is wrong, before anything is run or deleted.
+#[test]
+fn what_cannot_work_is_said_first() {
+    let dir = dist(&[("a.t", OK)]);
+    let inc = pretend_devel_cover(
+        dir.path(),
+        "die qq{Can't locate Devel/Cover/DB.pm in \\@INC\\n}",
+    );
+    fs::create_dir_all(dir.path().join("empty")).unwrap();
+    fs::create_dir_all(dir.path().join("cover_db/runs/1")).unwrap();
+    fs::write(dir.path().join("cover_db/runs/1/cover.14"), "{}").unwrap();
+    for (args, want) in [
+        (&["test"][..], "can't find Devel::Cover"),
+        (&["test", "--perl", "/no/perl"], "/no/perl"),
+        (&["test", "--no-cover", "--perl", "/no/perl"], "/no/perl"),
+        (&["test", "t/a.t", "t/typo.t"], "directory: t/typo.t"),
+        (&["test", "empty"], "no *.t files in empty"),
+        (&["test", "--skip", "t/*"], "--skip leaves out all 1"),
+        (&["compare", "--out", "new"], "can't find Devel::Cover"),
+    ] {
+        let o = nacre(dir.path(), args)
+            .env("PERL5LIB", &inc)
+            .output()
+            .unwrap();
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {out}");
+        assert!(out.contains(want), "{args:?}: {out}");
+        assert_eq!(out.trim_end().lines().count(), 1, "{args:?}: {out}");
+        assert!(dir.path().join("cover_db/runs/1/cover.14").exists());
+    }
+    let o = nacre(&dir.path().join("empty"), &["test"])
+        .output()
+        .unwrap();
+    assert!(text(&o).contains("there is no t directory"), "{}", text(&o));
+}
+
+#[test]
+fn skipped_and_killed_tests_say_so() {
+    let dir = dist(&[
+        ("a.t", OK),
+        ("k.t", "print qq{ok 1\\n}; kill 9, $$; sleep 9"),
+        ("s.t", "print qq{1..0 # SKIP no network\\n}"),
+    ]);
+    for batch in ["1", "20"] {
+        let o = nacre(dir.path(), &["test", "--no-cover", "-j1", "--batch", batch])
+            .output()
+            .unwrap();
+        let out = text(&o);
+        for want in [
+            ".. FAILED (killed by SIGKILL) ",
+            ".. skipped: no network ",
+            "3 test files, 1 failed, 1 skipped;",
+        ] {
+            assert!(out.contains(want), "--batch {batch}: {want}: {out}");
+        }
+        assert!(!out.contains("Some(") && !out.contains("None"), "{out}");
+    }
+}
+
+/// Devel::Cover would rather test blib/.
+#[test]
+fn an_old_blib_gets_a_warning() {
+    let dir = dist(&[("a.t", OK)]);
+    let inc = pretend_devel_cover(dir.path(), "package Devel::Cover::DB; 1;");
+    for d in ["lib", "blib/lib"] {
+        fs::create_dir_all(dir.path().join(d).join("My")).unwrap();
+        fs::write(dir.path().join(d).join("My/App.pm"), "1;").unwrap();
+    }
+    let warned = |args: &[&str]| {
+        let o = nacre(dir.path(), &["test", "--no-accel"])
+            .args(args)
+            .env("PERL5LIB", &inc)
+            .output()
+            .unwrap();
+        text(&o).contains("lib/My/App.pm has changed since it was built")
+    };
+    assert!(!warned(&["-l"]));
+    fs::write(dir.path().join("lib/My/App.pm"), "2;").unwrap();
+    assert!(warned(&["-l"]));
+    assert!(warned(&[]));
+    assert!(!warned(&["-b"]));
+    assert!(!warned(&["-l", "--no-cover"]));
+    assert!(!warned(&["-l", "--cover-options=-blib,0"]));
+}
+
+/// `nacre test | head`: no complaints, and no tests left running.
+#[test]
+fn when_nobody_reads_the_output_it_stops() {
+    use std::io::{BufRead, BufReader, Read};
+    let slow =
+        "open my $f, '>', 'pid.tmp'; print $f $$; close $f; rename 'pid.tmp', 'pid'; sleep 60;";
+    let wait = "select undef, undef, undef, .05 until -e 'pid'; print qq{1..1\\nok 1\\n}";
+    // a second line, once the first has been read and the pipe closed
+    let late = wait.replace("pid", "closed");
+    let dir = dist(&[("a.t", wait), ("b.t", &late), ("s.t", slow)]);
+    let mut child = nacre(dir.path(), &["test", "--no-cover", "-j3"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.starts_with("t/a.t "), "{line}");
+    drop(out);
+    fs::write(dir.path().join("closed"), "").unwrap();
+    let start = Instant::now();
+    let status = child.wait().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    assert_eq!(status.signal(), Some(libc::SIGPIPE));
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(err, "");
+    let test: i32 = fs::read_to_string(dir.path().join("pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_ne!(unsafe { libc::kill(test, 0) }, 0, "the test still runs");
+}
+
+/// `cover` ignores a filter that leaves nothing, so nacre does, but says so.
+#[test]
+fn a_filter_that_leaves_nothing_is_pointed_out() {
+    let dir = dist(&[]);
+    let db = dir.path().join("cover_db");
+    fs::create_dir_all(db.join("runs/1")).unwrap();
+    fs::create_dir_all(db.join("structure")).unwrap();
+    fs::write(dir.path().join("A.pm"), "1;\n").unwrap();
+    let md5 = "print Digest::MD5->new->addfile(*STDIN)->hexdigest";
+    let digest = Command::new("perl")
+        .args(["-MDigest::MD5", "-e", md5])
+        .stdin(fs::File::open(dir.path().join("A.pm")).unwrap())
+        .output()
+        .unwrap();
+    let digest = String::from_utf8(digest.stdout).unwrap();
+    let run = serde_json::json!({"runs": {"1": {
+        "collected": ["statement"], "digests": {"A.pm": digest},
+        "count": {"A.pm": {"statement": [1]}}, "start": 1.0, "finish": 2.0,
+    }}});
+    fs::write(db.join("runs/1/cover.14"), run.to_string()).unwrap();
+    let st = serde_json::json!({"file": "A.pm", "digest": digest, "statement": [1]});
+    fs::write(db.join("structure").join(&digest), st.to_string()).unwrap();
+    for (args, warns) in [
+        (&["report"][..], false),
+        (&["report", "--select-re", "^A"], false),
+        (&["report", "--select-re", "^B"], true),
+        (&["report", "--select", "B.pm"], true),
+        (&["cover", "-ignore_re", "A", "-report", "text"], true),
+    ] {
+        let o = nacre(dir.path(), args).output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(err.contains("leave no file"), warns, "{args:?}: {err}");
+    }
+}

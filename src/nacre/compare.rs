@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use nacre::cover::db::{self, LoadOptions};
 use nacre::cover::summary::{self, SummaryOptions};
 use nacre::report::sonar::{self, Padding};
+use nacre::say;
 use nacre::signals;
 use nacre::test_runner::{
     self, spawn_wait, CheckLog, CheckOptions, RunStats, TestResult, ACCEL_OFF,
@@ -37,7 +38,8 @@ use nacre::test_runner::{
 
 use crate::opts::CompareArgs;
 use crate::{
-    batch_sensitive, fmt_bytes, isolation_file, results_json, select_tests, test_options, PerlLib,
+    batch_sensitive, fmt_bytes, isolation_file, results_json, select_tests, stale_blib,
+    test_options, PerlLib,
 };
 
 const STEPS: [&str; 4] = ["plain", "accel", "check", "report"];
@@ -130,7 +132,7 @@ fn pct_change(from: f64, to: f64) -> String {
 }
 
 fn progress(step: &str, done: usize, total: usize, failed: usize, t0: Instant) {
-    println!(
+    say!(
         "[{step}] {done}/{total} tests, {failed} failed, {:.0}s",
         t0.elapsed().as_secs_f64()
     );
@@ -163,7 +165,7 @@ fn run_step(
             "exactness check (3 walks per process)"
         }
     };
-    println!("[{name}] {label}: {} tests", tests.len());
+    say!("[{name}] {label}: {} tests", tests.len());
     let t0 = Instant::now();
     let total = tests.len();
     let (mut done, mut failed, mut next) = (0, 0, total.div_ceil(10).max(1));
@@ -172,7 +174,7 @@ fn run_step(
         done += 1;
         if !r.ok() {
             failed += 1;
-            println!("[{name}] FAILED {}", r.test.display());
+            say!("[{name}] {}: {}", r.test.display(), r.verdict());
             let _ = writeln!(failures, "=== {}\n{}", r.test.display(), r.output);
         }
         if done >= next || done == total {
@@ -190,13 +192,13 @@ fn run_step(
             dir.join("batch-sensitive.isolation"),
             isolation_file(&sensitive, None),
         )?;
-        println!(
+        say!(
             "[{name}] {} tests failed in a batch and passed on their own: {}/batch-sensitive.isolation",
             sensitive.len(),
             dir.display()
         );
     }
-    println!(
+    say!(
         "[{name}] done: {:.1}s wall, {:.1}s CPU, {} processes",
         stats.wall.as_secs_f64(),
         stats.cpu(),
@@ -294,7 +296,7 @@ fn report_step(args: &CompareArgs, out: &Path, db: &Path, lib: &PerlLib) -> Resu
     let (dc_out, n_out) = (dir.join("cover-out"), dir.join("nacre-out"));
     copy_dir(db, &dc_db)?;
     copy_dir(db, &n_db)?;
-    println!("[report] nacre cover -report json");
+    say!("[report] nacre cover -report json");
     let nacre = measured(
         Command::new(&nacre_exe)
             .arg("cover")
@@ -310,7 +312,7 @@ fn report_step(args: &CompareArgs, out: &Path, db: &Path, lib: &PerlLib) -> Resu
         ("not compared".to_string(), "not compared".to_string());
     match &cover {
         Some(c) => {
-            println!("[report] cover -report json");
+            say!("[report] cover -report json");
             let m = measured(
                 Command::new(&args.run.perl)
                     .arg(c)
@@ -357,7 +359,7 @@ fn report_step(args: &CompareArgs, out: &Path, db: &Path, lib: &PerlLib) -> Resu
     .is_some();
     let sonar_verdict = match (&cover, have_sonar) {
         (Some(c), true) => {
-            println!("[report] -report SonarGeneric, both tools");
+            say!("[report] -report SonarGeneric, both tools");
             let (dc_db, n_db) = (dir.join("cover-sonar-db"), dir.join("nacre-sonar-db"));
             copy_dir(db, &dc_db)?;
             copy_dir(db, &n_db)?;
@@ -572,11 +574,13 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
     // for the whole run: between the steps there is work to stop too
     let _watch = signals::watch();
     let tests = select_tests(&args.run)?;
-    if tests.is_empty() {
-        bail!("no tests found");
-    }
     let lib = PerlLib::new()?;
-    let topts = test_options(&args.run, tests.clone(), &lib)?;
+    let mut topts = test_options(&args.run, tests.clone(), &lib)?;
+    topts.cover_db = Some(out.join("plain/db"));
+    test_runner::preflight(&topts, "")?;
+    if let Some(warning) = stale_blib(&args.run) {
+        eprintln!("{warning}");
+    }
     let plan = test_runner::plan_jobs(
         &tests,
         topts.batch,
@@ -901,8 +905,8 @@ pub fn run(args: &CompareArgs) -> Result<ExitCode> {
     }
     fs::write(out.join("details.txt"), det)?;
 
-    println!("\n{md}");
-    println!(
+    say!("\n{md}");
+    say!(
         "Wrote {0}/report.md, report.json (shareable) and details.txt (file names).",
         args.out.display()
     );

@@ -243,7 +243,9 @@ project's top directory, with:
   and nacre's additions to it. Put them on the command
   line of every perl that runs tests, since that is where coverage is
   collected. A runner built on TAP::Harness or prove picks up
-  `$HARNESS_PERL_SWITCHES` by itself.
+  `$HARNESS_PERL_SWITCHES` by itself. Leave it unquoted: it is several
+  switches, split at blanks. When a path has a blank in it, that part goes in
+  `$PERL5LIB` or `$DEVEL_COVER_OPTIONS` instead, so pass those on too.
 * `$NACRE_PERL`: the perl to use (`--perl`).
 * `$NACRE_JOB`, `$HARNESS_ACTIVE`, `$DEVEL_COVER_DB_FORMAT=JSON`, and
   `$TMPDIR` with `--tmpdir-per-job`.
