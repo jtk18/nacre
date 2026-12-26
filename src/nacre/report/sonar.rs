@@ -171,7 +171,7 @@ impl Measures {
         self.uncovered_conditions += o.uncovered_conditions;
     }
     fn pct(covered: u64, total: u64) -> Option<f64> {
-        (total > 0).then(|| covered as f64 * 100.0 / total as f64)
+        (total > 0).then_some(covered as f64 * 100.0 / total as f64)
     }
     /// `line_coverage`: covered lines / lines to cover.
     pub fn line_coverage(&self) -> Option<f64> {
