@@ -62,6 +62,7 @@ cd "$WORK/plain"
 cat >lib/P.pm <<'EOF'
 package P;
 sub f { $_[0] ? 1 : 2 }
+sub g { 3 }
 sub never { 3 }
 1;
 EOF
@@ -69,6 +70,18 @@ for t in a b c d e f g h; do
   # different, or Devel::Cover takes them for one file
   echo "use Test::More tests => 1; use P; sub $t { P::f(1) } is $t(), 1;" >"t/$t.t"
 done
+# A package of the test's own with a BEGIN block in it. Devel::Cover keeps
+# the block for its walk at the end; when the batch frees the package, the
+# walk dies on it, and the process writes nothing. Only this test runs P::g.
+cat >t/i.t <<'EOF'
+use Test::More tests => 1;
+use P;
+{
+    package Mine;
+    use parent -norequire, 'P';
+}
+is P::g(), 3;
+EOF
 summary() {
   perl -MJSON::PP -e '
     local (@ARGV, $/) = "cover_db/cover.json"; my $s = decode_json(<>)->{summary};

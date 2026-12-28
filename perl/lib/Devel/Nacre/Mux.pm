@@ -255,6 +255,12 @@ sub _from_test_side {
   0
 }
 
+# Stashes of the packages that _delete_package took out. Devel::Cover keeps
+# every BEGIN block (a `use` in the test's own package is one) for its walk
+# at the end, and the walk asks the block's glob for its package's name: with
+# the stash freed it dies (B::SPECIAL->NAME) and writes nothing for the batch.
+my @Gone_stashes;
+
 # Symbol::delete_package, without loading Symbol into every test process
 sub _delete_package {
   my ($pkg) = @_;
@@ -271,6 +277,7 @@ sub _delete_package {
   # take Types::Standard with it.  Packages are deleted deepest first, so any
   # nested stash still here belongs to a package that stays.
   return if grep /::\z/, keys %$tab;
+  push @Gone_stashes, $tab;
   delete $stem_tab->{"${leaf}::"};
 }
 
