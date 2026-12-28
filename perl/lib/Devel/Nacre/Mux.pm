@@ -604,6 +604,8 @@ sub _run_one {
   local ($/, $\, $,, $", $;) = ("\n", undef, undef, " ", "\034");
   local $^W = ($shebang && $shebang =~ /\s-\w*w/) ? 1 : $^W;
   local ($@, $!, $_);
+  # a new perl starts at 0, whatever the test before this one ran
+  local $? = 0;
   my %sig   = %SIG;
   my $umask = umask;
   my $cwd   = $saved->{cwd};

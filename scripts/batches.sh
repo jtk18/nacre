@@ -173,4 +173,18 @@ EOF
   verdicts batch.json >got
   diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings or Carp::Always: not as alone)"; exit 1; }
 fi
+# A test starts with $? at 0, as it does in a new perl, whatever the test
+# before it in the batch ran. At -j1 the first two of four files share a process.
+mkdir -p "$WORK/status/t"
+cd "$WORK/status"
+cat >t/a.t <<'EOF'
+use Test::More tests => 1; system $^X, "-e", "exit 3"; is $? >> 8, 3, "a child that exits 3";
+EOF
+cat >t/b.t <<'EOF'
+use Test::More tests => 1; is $?, 0, "a test starts with \$? at 0";
+EOF
+cp t/b.t t/c.t
+cp t/b.t t/d.t
+"$NACRE" test -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (a test saw the \$? of the test before it)"; exit 1; }
+grep -q "4 test files, 0 failed; 2 processes" out || { cat out; echo "batches: FAILED (the \$? check did not share a process)"; exit 1; }
 echo "batches: ok"

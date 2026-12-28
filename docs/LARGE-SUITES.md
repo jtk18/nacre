@@ -104,7 +104,8 @@ Between tests the multiplexer puts back what it can:
   variable itself, and isn't named in it;
 * `%SIG`, `@INC`, `@ARGV`, `$0`, the working directory, umask, the
   standard handles (untied, if the test tied them), pending alarms and the
-  usual punctuation variables are restored, and `DATA` is closed;
+  usual punctuation variables are restored, `$?` starts at 0 as in a new
+  perl, and `DATA` is closed;
 * Test::Builder/Test2 state is reset, FindBin recomputed, and `DATA` after
   `__END__` provided;
 * process-wide state of some frameworks is reset: for Mojolicious,
