@@ -128,4 +128,49 @@ for format in JSON Storable Sereal; do
     [ ! -e cover_db ] || { cat out; echo "batches: FAILED (cover -delete after nacre, $format)"; exit 1; }
   done
 done
+# Test::NoWarnings and Carp::Always change %SIG, and the batch puts back what
+# they keep, rather than end the process after each test that uses them. So
+# the tests give the results that they give on their own, in one process.
+if perl -MTest::NoWarnings -MCarp::Always -e1 2>/dev/null; then
+  mkdir -p "$WORK/handlers/t" "$WORK/handlers/tmp"
+  cd "$WORK/handlers"
+  cat >t/a.t <<'EOF'
+use Test::More tests => 2; use Test::NoWarnings; ok 1, "quiet";
+EOF
+  cat >t/b.t <<'EOF'
+use Test::More tests => 2; use Test::NoWarnings; warn "loud\n"; ok 1, "warns";
+EOF
+  cat >t/c.t <<'EOF'
+use Test::More tests => 2; use Test::NoWarnings; ok 1, "quiet after a loud one";
+EOF
+  cat >t/d.t <<'EOF'
+use Test::More tests => 2; use Carp::Always; ok $Carp::Verbose, "verbose"; ok ref $SIG{__DIE__}, "dies verbosely";
+EOF
+  cat >t/e.t <<'EOF'
+use Test::More tests => 3; ok !$Carp::Verbose, "not verbose"; ok !$SIG{__DIE__}, "no die handler";
+my @w; local $SIG{__WARN__} = sub { push @w, @_ }; warn "x\n"; is scalar @w, 1, "its own warn handler";
+EOF
+  cat >t/f.t <<'EOF'
+use Test::More tests => 1; use Carp::Always; ok $Carp::Verbose, "verbose again";
+EOF
+  cat >t/g.t <<'EOF'
+use Test::More; use Test::NoWarnings qw(had_no_warnings); ok 1; had_no_warnings(); done_testing;
+EOF
+  cat >t/h.t <<'EOF'
+use Test::More tests => 1; warn "nobody counts this\n"; ok 1, "no Test::NoWarnings here";
+EOF
+  verdicts() {
+    perl -MJSON::PP -e '
+      local (@ARGV, $/) = shift; my $r = decode_json(<>);
+      print "$_->{test} ", ($_->{ok} ? "ok" : "not ok"), " $_->{passed}/$_->{planned}\n"
+        for sort { $a->{test} cmp $b->{test} } @{ $r->{tests} }' "$1"
+  }
+  "$NACRE" test -j1 --no-cover --no-retry --results alone.json t >out 2>&1 && { cat out; exit 1; }
+  "$NACRE" test -j1 --no-cover --no-retry --batch 8 -v --results batch.json t >out 2>&1 && { cat out; exit 1; }
+  ! grep "ended their batch's process early" out ||
+    { cat out; echo "batches: FAILED (Test::NoWarnings or Carp::Always ended the batch)"; exit 1; }
+  verdicts alone.json >want
+  verdicts batch.json >got
+  diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings or Carp::Always: not as alone)"; exit 1; }
+fi
 echo "batches: ok"

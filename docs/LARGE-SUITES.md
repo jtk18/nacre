@@ -140,8 +140,12 @@ module or script again. When a test leaves one behind, its process ends as
 it would have ended after that test alone, and the rest of the batch goes on
 in a new one:
 * a `__WARN__`, `__DIE__` or signal handler that a module installed
-  (Test::Warnings and Test::NoWarnings do), without which later tests would
-  pass whatever they warn about;
+  (Test::Warnings does), without which later tests would pass whatever they
+  warn about. Not the handlers of Test::NoWarnings and Carp::Always: the
+  batch puts back what they keep. Test::NoWarnings's "no warnings" test runs
+  at the end of each test that uses it, as its END block does at the end of
+  a process of its own, and the next test that uses it gets its handler
+  again. Carp::Always is turned off after each test that turned it on;
 * code from another file that would have to go with what the test added: a
   script it loaded with `require "./bin/tool.pl"`, or a module whose package
   it reopened to replace a sub.

@@ -26,7 +26,8 @@ package Devel::Nacre::Mux;
 #     could not report it;
 #   * signal, __WARN__ and __DIE__ handlers that a module installed (as
 #     Test::Warnings does): only loading the module again would bring them
-#     and what they keep back.
+#     and what they keep back. Not those of Test::NoWarnings and
+#     Carp::Always, which are put back (see below).
 #
 # TOKEN comes from $NACRE_MUX_TOKEN, so test output can't fake a marker.
 # EXIT is what the test file would have exited with on its own as far as
@@ -68,6 +69,13 @@ package Devel::Nacre::Mux;
 #     registry for main (types a test declared there); and so is
 #     Template::Test's (its held-back results are printed at the end of the
 #     test, as its END block would);
+#   * Test::NoWarnings's "no warnings" test runs at the end of each test
+#     that uses it, as its END block would at the end of the process; then
+#     the warnings it saved are forgotten, and its handler is installed again
+#     for the next test that uses it (it installs it only as it loads);
+#   * Carp::Always is turned off after each test that turned it on, so that
+#     the next one to use it turns it on again (a second import does
+#     nothing);
 #   * File::Spec is loaded before the first test, as under Devel::Cover;
 #   * $NACRE_MUX_HOOK (nacre's --mux-hook) names a module of the suite's
 #     own whose before_test(FILE) and after_test(FILE) class methods run
@@ -365,10 +373,59 @@ sub _others_handler {
     my $h = $SIG{$k};
     next if !ref $h || ref $h ne "CODE" || ref $before->{$k} && $h == $before->{$k};
     my $f = B::svref_2object($h)->FILE;
-    next if !defined $f || $test->{$f} || $f =~ /\A\(eval/;
+    next if !defined $f || $test->{$f} || $f =~ /\A\(eval/ || _taken_back($f);
     return "\$SIG{$k} is from $f";
   }
   undef
+}
+
+# Is this the file of a module whose handlers _reset_handlers takes back?
+sub _taken_back {
+  my ($f) = @_;
+  grep { defined $INC{$_} && $INC{$_} eq $f } "Test/NoWarnings.pm", "Carp/Always.pm"
+}
+
+# The classes that Carp::Always is turned on for (it and its subclasses).
+sub _carp_always_on {
+  return () unless $INC{"Carp/Always.pm"} && defined &Carp::Always::import;
+  my $on = eval { _pad_vars(\&Carp::Always::import)->{'%OLD_SIG'} };
+  ref $on eq "HASH" ? keys %$on : ()
+}
+
+# At the end of a test: what Test::NoWarnings's END block would do at the
+# end of the process. Before the test's state goes, so that its result is
+# the test's.
+sub _end_no_warnings {
+  no warnings "once";
+  return unless $INC{"Test/NoWarnings.pm"} && $Test::NoWarnings::do_end_test;
+  eval { Test::NoWarnings::had_no_warnings(); 1 } or print STDERR $@;
+}
+
+# After a test: the handlers of Test::NoWarnings and Carp::Always, and what
+# they keep, as the next test would find them in a process of its own.
+my $No_warnings_import;
+sub _reset_handlers {
+  my ($carp_before) = @_;
+  # unimport puts back the handlers and $Carp::Verbose as they were
+  $_->unimport for grep { !$carp_before->{$_} } _carp_always_on();
+  return unless $INC{"Test/NoWarnings.pm"} && defined &Test::NoWarnings::make_catcher;
+  my $v = eval { _pad_vars(\&Test::NoWarnings::clear_warnings) } || {};
+  my $saved = $v->{'@WARNINGS'};
+  return unless ref $saved eq "ARRAY";
+  @$saved = ();
+  no warnings "once";
+  $Test::NoWarnings::do_end_test = 0;
+  my $early = eval { _pad_vars(\&Test::NoWarnings::import)->{'$EARLY'} };
+  $$early = 0 if ref $early eq "SCALAR";
+  return if $No_warnings_import;
+  # it installs its handler as it loads, and loads once: install it as a
+  # test imports it
+  $No_warnings_import = \&Test::NoWarnings::import;
+  no warnings "redefine";
+  *Test::NoWarnings::import = sub {
+    $SIG{__WARN__} = Test::NoWarnings::make_catcher($saved) if $Running;
+    goto &$No_warnings_import;
+  };
 }
 
 # Environment variables that changed while the test ran and that it doesn't
@@ -536,6 +593,7 @@ sub _run_one {
   my %pkgs_before = map { $_ => 1 } _all_packages();
   my %inc_before  = %INC;
   my %env_before  = %ENV;
+  my %carp_before = map { $_ => 1 } _carp_always_on();
 
   local $0    = $file;
   local @ARGV = ();
@@ -593,7 +651,10 @@ sub _run_one {
         CORE::exit($exit & 255);
       }
     }
-    $exit = _run_own_end_blocks($exit & 255, $file, $path, "./$file") if $$ == $Pid;
+    if ($$ == $Pid) {
+      $exit = _run_own_end_blocks($exit & 255, $file, $path, "./$file");
+      _end_no_warnings();
+    }
     if ($$ != $Pid) {
       # a forked child came back out of the test file: on its own it would
       # have exited here
@@ -620,6 +681,7 @@ sub _run_one {
   _delete_package($_) for @gone;
   _forget_packages(@gone);
   _reset_frameworks(@gone);
+  _reset_handlers(\%carp_before);
 
   alarm 0;
   for my $k (keys %SIG) {
