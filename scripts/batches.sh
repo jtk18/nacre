@@ -187,4 +187,55 @@ cp t/b.t t/c.t
 cp t/b.t t/d.t
 "$NACRE" test -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (a test saw the \$? of the test before it)"; exit 1; }
 grep -q "4 test files, 0 failed; 2 processes" out || { cat out; echo "batches: FAILED (the \$? check did not share a process)"; exit 1; }
+# A sub that one process mocked and another did not is still one sub. Where
+# Test::MockModule put g back, perl marks the glob imported, and Pod::Coverage
+# leaves g out; where Q is loaded, B::Deparse writes the call to Q::k as &Q::k.
+# At -j1, a.t and c.t run in separate processes.
+if perl -MTest::MockModule -MPod::Coverage -e1 2>/dev/null; then
+  mkdir -p "$WORK/mocked/t" "$WORK/mocked/lib"
+  cd "$WORK/mocked"
+  cat >lib/M.pm <<'EOF'
+package M;
+
+=head2 g
+
+Says whether Q gives more than it is asked.
+
+=cut
+
+sub g {
+    if ( Q::k() > $_[0] ) { return 1 }
+    return 0;
+}
+
+1;
+EOF
+  cat >lib/Q.pm <<'EOF'
+package Q;
+sub k () { 7 }
+1;
+EOF
+  cat >t/a.t <<'EOF'
+use Test::More tests => 1; use M; use Q; is M::g(1), 1, "g asks Q";
+EOF
+  cat >t/b.t <<'EOF'
+use Test::More tests => 1; ok 1;
+EOF
+  cat >t/c.t <<'EOF'
+use Test::More tests => 1; use Test::MockModule; use M;
+{ my $m = Test::MockModule->new("M"); $m->redefine(g => sub { 3 }); is M::g(1), 3, "mocked"; }
+EOF
+  cp t/b.t t/d.t
+  totals() {
+    perl -MJSON::PP -e '
+      local (@ARGV, $/) = shift; my $s = decode_json(<>)->{summary}{"lib/M.pm"};
+      print join(" ", map { "$_ " . ($s->{$_}{total} // "none") } qw(statement branch subroutine pod)), "\n"' cover_db/cover.json
+  }
+  for batch in 1 8; do
+    rm -rf cover_db
+    "$NACRE" test -l -j1 --no-retry --batch "$batch" --report json t >out 2>&1 || { cat out; exit 1; }
+    totals >"totals.$batch"
+  done
+  diff totals.1 totals.8 || { cat out; echo "batches: FAILED (a sub that a test mocked is counted twice)"; exit 1; }
+fi
 echo "batches: ok"

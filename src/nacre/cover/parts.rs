@@ -204,7 +204,12 @@ impl Unit {
             // a line can have several subs without a name of their own
             Match::Lines => {
                 let line = |v: &Value| perl_str(v.get(0).unwrap_or(v));
-                same_size
+                // Pod::Coverage skips a sub that a mock put back in its glob
+                // (perl marks the glob imported), so one process may have no pod
+                let sizes = (0..N).all(|i| {
+                    s.len[i] == len(i) || LISTS[i].0 == "pod" && (s.len[i] == 0 || len(i) == 0)
+                });
+                sizes
                     && !matches!(&*s.sub, "" | "__ANON__" | "BEGIN")
                     && self
                         .lists
@@ -847,6 +852,37 @@ mod tests {
         let (two, _) = combine(None, [y, x]);
         assert_eq!(one["statement"], json!([1, 9]));
         assert_eq!(one["condition"], json!([[1, {"left": "&f($x)"}]]));
+        assert_eq!(one, two);
+    }
+
+    /// Pod::Coverage leaves out a sub whose glob a mock put back, as perl
+    /// marks it imported; and B::Deparse spells a call two ways.
+    #[test]
+    fn a_sub_without_its_pod_is_the_same_sub() {
+        let with = |left: &str, pod: bool| {
+            let mut st = structure(&[(1, "a", &[1]), (9, "c", &[9])]);
+            st["condition"] = json!([[1, {"left": left}]]);
+            st["pod"] = if pod {
+                json!([[1, "a"], [9, "c"]])
+            } else {
+                json!([[9, "c"]])
+            };
+            st["start"]["9"]["c"][0]["condition"] = json!(1);
+            st["start"]["9"]["c"][0]["pod"] = json!(if pod { 1 } else { 0 });
+            st["start"]["-1"]["__COVER__"][0]["pod"] = json!(if pod { 2 } else { 1 });
+            st["start"]["-1"]["__COVER__"][0]["condition"] = json!(1);
+            st
+        };
+        let (x, y) = (with("f($x)", true), with("&f($x)", false));
+        let (one, m) = combine(None, [x.clone(), y.clone()]);
+        let (two, _) = combine(None, [y, x]);
+        assert_eq!(
+            one["subroutine"],
+            json!([[1, "a"], [9, "c"]]),
+            "no sub twice"
+        );
+        assert_eq!(one["pod"], json!([[1, "a"], [9, "c"]]));
+        assert_eq!(m[1][4], [(0, 1, 1)], "c's pod count goes to c's pod");
         assert_eq!(one, two);
     }
 

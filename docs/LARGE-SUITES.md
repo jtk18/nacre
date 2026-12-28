@@ -216,6 +216,10 @@ Batching changes what Devel::Cover sees, the same way for every step:
 * a sub that a test replaces (`*Foo::bar = sub {...}`) stays replaced for
   the rest of the batch, and Devel::Cover can't see the original any more:
   what ran in it before is not recorded in that process;
+* a sub that Test::MockModule mocked and then put back has no pod entry
+  in that process, because perl marks its glob as imported and
+  Pod::Coverage leaves imported subs out. Only processes that did not mock
+  it count its pod. This is the same with a process per test;
 * a test that fails in a batch is rerun on its own, and both runs count.
 
 So totals can differ from an unbatched run: by up to two points on the CPAN
