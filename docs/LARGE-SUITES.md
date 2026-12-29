@@ -273,18 +273,24 @@ in ways that the override does not see, so their loaders are wrapped too.
 * each batch costs more. On 59 tests of one suite at `-j4`, CPU time was
   81 s with a process per test, 39 s with `--batch 20`, and 49 s with
   `--batch 20 --per-test-runs`. The database holds one run per test;
-* a require through the override has one more stack frame, so `caller`
-  at the file scope of a required file sees that frame. A suite that sets
-  a `CORE::GLOBAL::require` of its own after the batch starts replaces
-  the override;
-* B::Deparse writes a `require` in the text of a branch or a condition
-  as `require(...)` in a batch, and as `require ...` without one;
+* a require through the override has more stack frames. Its errors, and
+  `caller` at the file scope of a required file, name the same place as
+  without it. A suite that sets a `CORE::GLOBAL::require` of its own after
+  the batch starts replaces the override;
+* when a test starts, the suite's modules that earlier tests loaded are not
+  in `%INC` until something asks for them, though they are in memory. Code
+  that looks in `%INC` to find out what is there can fail on that. The test
+  is then run again alone;
+* a test that is run again alone counts once;
+* END blocks of modules run once, at the end of the batch. What they run
+  counts for each test that loaded a file with one;
 * what a test gets from loading a file is counted as it was the first
   time, and the other effects of a batch above still apply: code that runs
   once per process runs once per batch;
-* a loader that returns early for a module that is loaded, other than
-  those of Moo, Role::Tiny and Module::Runtime, hides the module from the
-  tests after the first one that loaded it.
+* a loader that asks whether a class is there, rather than for its file,
+  hides the module from the tests after the first one that loaded it,
+  unless the test runs a sub of it, or it is a parent or role of a class
+  that the test loaded.
 
 `scripts/per-test-runs.sh` runs a suite with a process per test, and then
 in batches, and compares what each test ran and what it loaded. It

@@ -81,7 +81,9 @@ jobs:
       - name: Batches report what ran
         run: scripts/batches.sh
       - name: Per-test runs are those of a process per test
-        run: scripts/per-test-runs.sh
+        run: |
+          scripts/per-test-runs.sh
+          scripts/per-test-cases.sh
       - name: cover -test and gcov
         run: scripts/xs.sh
       - name: Sereal and Storable databases

@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# `nacre test --per-test-runs`: does each test of a batch get the coverage and
+# the list of files that it gets in a process of its own?
+#
+#   scripts/per-test-cases.sh             a small suite of awkward cases
+#   scripts/per-test-cases.sh Moo [...]   suites of the corpus. Expect differences
+#       there: code that runs once per process (caches) ran in one of the
+#       tests. Shows them next to those between two runs without batches.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NACRE=${NACRE:-$ROOT/target/release/nacre}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/nacre-per-test.XXXXXX")
+[ -n "${KEEP:-}" ] && WORK=$KEEP && mkdir -p "$KEEP" || trap 'rm -rf "$WORK"' EXIT
+same() { "$ROOT/scripts/same-per-test.pl" "$@"; }
+
+if [ $# -gt 0 ]; then
+  CORPUS=${NACRE_CORPUS:-$ROOT/corpus}
+  export PERL5LIB="$CORPUS/local/lib/perl5${PERL5LIB:+:$PERL5LIB}" PERL_HASH_SEED=0
+  for d in "$@"; do
+    cp -R "$(cat "$CORPUS/pristine/$d.srcdir")" "$WORK/$d"
+    cd "$WORK/$d"
+    lib=-l; [ ! -d blib/arch ] || lib=-b
+    run() { "$NACRE" test $lib -j"${JOBS:-4}" --per-test-runs --db "../$d.$1" "${@:2}" t >"../$d.$1.out" 2>&1 || true; }
+    run alone; run again; run batch --batch 20
+    echo "$d, twice alone: $(same "../$d.alone" "../$d.again" | tail -1)"
+    echo "$d, batched:     $(same "../$d.alone" "../$d.batch" | tail -1)"
+  done
+  exit
+fi
+
+mkdir -p "$WORK/lib/Sub" "$WORK/t"
+cd "$WORK"
+fail() { cat out; echo "per-test-cases: FAILED ($1)"; exit 1; }
+
+# What a condition's counts look like depends on its kind, on whether it is
+# in void context, and on what ran.
+cat >lib/Cond.pm <<'EOF'
+package Cond;
+my $loaded = 0;
+sub all {
+    my ($x, $y) = @_;
+    my @r = ($x && $y, $x || $y, $x // $y, ($x xor $y), $x && !$y || $y);
+    $x and push @r, 1;
+    $y or push @r, 2;
+    if    ($x && $y) { push @r, 3 }
+    elsif ($x)       { push @r, 4 }
+    elsif ($y)       { push @r, 5 }
+    push @r, 6 unless $x || $y;
+    my $z = $x ? "yes" : "no";
+    $z ||= 1; $r[9] //= $z; $x &&= 0;
+    return $x if $y;
+    @r;
+}
+sub pending { my $y = $_[0] && leave(); 1 }
+sub leave { exit 0 }
+sub void { my ($x, $y) = @_; $x && $y }
+sub lazy { eval { require Lazy; 1 } or die $@; Lazy::f() }
+sub never { 1 }
+1;
+EOF
+cat >lib/Lazy.pm <<'EOF'
+package Lazy;
+use Leaf;
+sub f { Leaf::g($_[0]) }
+1;
+EOF
+cat >lib/Leaf.pm <<'EOF'
+package Leaf;
+BEGIN { our @seen = map { $_ * 2 } 1 .. 3 }
+sub register { our %all; $all{ $_[0] }++ ? 0 : 1 }
+sub g { $_[0] ? 1 : 2 }
+register("Leaf");
+1;
+EOF
+cat >lib/Ender.pm <<'EOF'
+package Ender;
+use Leaf;
+sub e { 1 }
+END { our $ended = Leaf::g(1) }
+1;
+EOF
+# these load each other
+echo 'package RoundA; use RoundB; sub a { 1 } 1;' >lib/RoundA.pm
+echo 'package RoundB; use RoundA; use Leaf; Leaf::register("RoundB"); sub b { 2 } 1;' >lib/RoundB.pm
+# no subs, so no coverage: only the list of files has it
+echo 'package Consts; our $x = 3; 1;' >lib/Consts.pm
+# loaders that don't ask perl for what is there
+cat >lib/Loader.pm <<'EOF'
+package Loader;
+sub load { (my $f = "$_[1].pm") =~ s{::}{/}g; return 1 if $INC{$f}; require $f; 1 }
+sub parent { my ($c, $p) = @_; no strict "refs"; (my $f = "$p.pm") =~ s{::}{/}g; $p->can("new") || require $f; push @{ caller() . "::ISA" }, $p }
+1;
+EOF
+echo 'package Sub::Parent; use Leaf; Leaf::register("Parent"); sub new { bless {}, shift } sub hi { 1 } 1;' >lib/Sub/Parent.pm
+echo 'package Sub::Child; use Loader; Loader->parent("Sub::Parent"); sub own { 1 } 1;' >lib/Sub/Child.pm
+echo 'package Broken; use Leaf; sub b { 1 } use NoSuchModuleAtAll; 1;' >lib/Broken.pm
+cat >lib/State.pm <<'EOF'
+package State;
+my $n = 0;
+sub first { $n++ ? "again" : "first" }
+1;
+EOF
+cat >lib/Where.pm <<'EOF'
+package Where;
+our @from = (caller)[0 .. 2];
+sub x { 1 }
+1;
+EOF
+
+t() { cat >"t/$1.t"; }
+t a01 <<<'use Test::More tests => 1; use Cond; Cond::all(1, 0); Cond::all(0, 1); ok 1;'
+t a02 <<<'use Test::More tests => 1; use Cond; my @x = Cond::all(0, 0); is Cond::lazy(), 2;'
+t a03 <<<'use Test::More tests => 1; use Cond; my $x = Cond::all(1, 1); is Cond::lazy(), 2;'
+t a04 <<<'use Test::More tests => 1; use Lazy; is Lazy::f(1), 1;'
+t a05 <<<'use Test::More tests => 1; use Leaf; ok 1;'
+t a06 <<<'use Test::More tests => 1; use Test::More; ok 1, "loads nothing";'
+t a07 <<<'use Test::More tests => 1; use RoundA; is RoundA::a(), 1;'
+t a08 <<<'use Test::More tests => 1; use RoundB; is RoundB::b(), 2;'
+t a09 <<<'use Test::More tests => 1; use RoundA; ok 1;'
+t b01 <<<'use Test::More tests => 1; use Consts; is $Consts::x, 3;'
+t b02 <<<'use Test::More tests => 1; use Loader; Loader->load("Consts"); is $Consts::x, 3;'
+t b03 <<<'use Test::More tests => 1; use Sub::Parent; ok 1;'
+t b04 <<<'use Test::More tests => 1; use Sub::Child; ok 1;'
+t b05 <<'EOF'
+package Mine;
+use Loader; BEGIN { Loader->parent("Sub::Parent") }
+package main;
+use Test::More tests => 1; ok 1;
+EOF
+cp t/b05.t t/b051.t; cp t/b05.t t/b052.t
+t b06 <<<'use Test::More tests => 2; ok !eval "use Broken; 1"; like $@, qr/NoSuchModuleAtAll/;'
+t b07 <<<'use Test::More tests => 1; ok !eval "use Broken; 1";'
+# c02 fails in the batch, and is run again
+t c01 <<<'use Test::More tests => 1; use State; ok State::first();'
+t c02 <<<'use Test::More tests => 1; use State; is State::first(), "first" or Cond::never(); use Cond;'
+# errors and `caller` are those of a require that nobody replaced
+t d01 <<'EOF'
+use Test::More tests => 4;
+ok !eval { require No::Such; 1 };
+like $@, qr/^Can't locate No\/Such\.pm in \@INC .* at t\/d01\.t line 2\.$/;
+require Where;
+is "@Where::from", "main t/d01.t 4";
+ok !eval { require 99; 1 } && $@ =~ /^Perl v99.* at t\/d01\.t line 6\.$/;
+EOF
+# a child has what its test ran, and none of the others'
+t d02 <<<'use Test::More tests => 1; use Leaf; use Cond; my $p = fork; if (!$p) { Leaf::g(1); exit 0 } waitpid $p, 0; is $?, 0;'
+# leaves in the middle of a condition
+t d06 <<<'use Test::More tests => 1; use Cond; ok 1; Cond::pending(1);'
+t d07 <<<'use Test::More tests => 1; use Cond; ok 1; Cond::pending(0);'
+t d04 <<<'use Test::More tests => 1; use Ender; ok 1;'
+t d05 <<<'use Test::More tests => 1; use Ender; my $p = fork; if (!$p) { Leaf::g(0); exit 0 } waitpid $p, 0; is $?, 0;'
+t d03 <<<'use Test::More tests => 1; use Cond; Cond::all(0, 0); ok 1; exit 0;'
+# ends the process: it opens a package of a file that stays
+t e01 <<<'use Test::More tests => 1; use Cond; $SIG{USR1} = \&Cond::never; Cond::all(1, 0); ok 1; { package Newer; } require "./t/tool.pl"; Newer::go();'
+echo 'package Newer; use Leaf; sub go { Leaf::g(0) } 1;' >t/tool.pl
+t e02 <<<'use Test::More tests => 1; use Lazy; is Lazy::f(1), 1;'
+t e03 <<<'use Test::More tests => 1; use Cond; ok 1;'
+
+"$NACRE" test -l -j2 --per-test-runs --db alone t >out 2>&1 || fail "the tests, on their own"
+"$NACRE" test -l -j1 --batch 99 --per-test-runs -v --db batched t >out 2>&1 || fail "the tests, batched"
+grep -q "batch-sensitive: t/c02.t" out || fail "c02 was to fail in its batch"
+grep -q "ended their batch's process early" out || fail "e01 was to end its process"
+# (Loader.pm's branch: whether the class is there already does differ)
+same --counts --ignore '^t/|^lib/Loader\.pm:\d+ branch' alone batched >diff ||
+  { mv diff out; fail "a test has other coverage in a batch"; }
+if grep -l 'CORE::GLOBAL\|require(' {alone,batched}/structure/* >out; then fail "how a condition is written"; fi
+"$NACRE" cover -report json -silent alone >/dev/null; "$NACRE" cover -report json -silent batched >/dev/null
+
+# A test that replaces subs for good takes nothing from those before it.
+rm -rf t; mkdir t
+t a <<<'use Test::More tests => 1; use Cond; use Leaf; Cond::all(1, 0); is Leaf::g(1), 1;'
+t b <<<'use Test::More tests => 1; use Cond; use Leaf; { no warnings; *Leaf::g = sub { 7 }; *Cond::all = sub { 8 } } is Leaf::g(1), 7;'
+t c <<<'use Test::More tests => 1; use Leaf; ok 1;'
+cp t/c.t t/d.t; cp t/c.t t/e.t; cp t/c.t t/f.t
+"$NACRE" test -l -j2 --per-test-runs --db alone t >out 2>&1 || fail "the mocks, on their own"
+"$NACRE" test -l -j1 --batch 99 --per-test-runs --db batched t >out 2>&1 || fail "the mocks, batched"
+grep -q "6 test files, 0 failed; 2 processes" out || fail "the mocks were to share a process"
+same --counts --ignore '^t/' alone batched >diff || { mv diff out; fail "a mock took coverage from another test"; }
+
+# All tests together have what a batch without --per-test-runs has. No
+# condition may have more outcomes, or fewer, for a test that did not run it.
+# (Every process here has several tests, so none has conditions written by a
+# perl whose `require` is its own.)
+rm -rf t; mkdir t
+t a <<<'use Test::More tests => 1; use Cond; Cond::all(1, 0); Cond::void(3, 1); ok 1;'
+t b <<<'use Test::More tests => 1; use Cond; use Leaf; ok 1;'
+t c <<<'use Test::More tests => 1; use Cond; Cond::lazy(); ok 1;'
+cp t/a.t t/d.t; cp t/b.t t/e.t; cp t/c.t t/f.t
+summary() { "$NACRE" cover -report json -silent "$1" >/dev/null; perl -MJSON::PP -0ne 'print JSON::PP->new->canonical->pretty->encode({ map { $_->[0] => $_->[1] } grep { delete $_->[1]{time}; $_->[0] =~ /^lib/ } map { [$_, $j->{summary}{$_}] } keys %{ ($j = decode_json($_))->{summary} } })' "$1/cover.json"; }
+"$NACRE" test -l -j1 --batch 99 --db plain t >out 2>&1 || fail "a plain batch"
+"$NACRE" test -l -j1 --batch 99 --per-test-runs --db each t >out 2>&1 || fail "the same, per test"
+if grep -l 'CORE::GLOBAL\|require(' each/structure/* >out; then fail "how a batch writes a condition"; fi
+summary plain >plain.txt; summary each >each.txt
+grep -q '"condition"' plain.txt || fail "no summary"
+diff plain.txt each.txt >out || fail "the totals of a batch"
+
+# `cover` reads it, and says the same as nacre
+if command -v cover >/dev/null; then
+  cp -R each other
+  DEVEL_COVER_DB_FORMAT=JSON cover -report json -silent each >out 2>&1 || fail "cover"
+  "$NACRE" cover -report json -silent other >/dev/null
+  cmp each/cover.json other/cover.json || fail "cover and nacre differ on it"
+fi
+echo "per-test-cases: ok"
