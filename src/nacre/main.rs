@@ -808,6 +808,7 @@ pub fn test_options(run: &RunArgs, tests: Vec<PathBuf>, lib: &PerlLib) -> Result
         timeout: run.timeout.map(std::time::Duration::from_secs_f64),
         retry_alone: !run.no_retry,
         mux_hook: run.mux_hook.clone(),
+        per_test: run.per_test_runs,
         dir: std::env::current_dir()?,
         parts_dir: None,
     })

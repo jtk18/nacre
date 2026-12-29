@@ -33,7 +33,7 @@ sub import {
     $dir = $options[ $i + 1 ] if $options[$i] =~ /^-dir/;
   }
   (my $lib = __FILE__) =~ s{Cover\.pm\z}{};
-  for my $name (qw( Accel Cover ForkCheck Mux Parts SonarOut StableOrder )) {
+  for my $name (qw( Accel Cover ForkCheck Mux Parts PerTest SonarOut StableOrder )) {
     my $file = "$lib$name.pm";
     my $abs  = Cwd::abs_path($file) // $file;
     (my $rel = $abs) =~ s{^\Q$dir\E/}{};

@@ -342,6 +342,14 @@ pub struct RunArgs {
     /// keeps per process (connections, caches, singletons).
     #[arg(long, value_name = "MODULE")]
     pub mux_hook: Option<String>,
+    /// In a batch, write a Devel::Cover run for each test, not one for all.
+    ///
+    /// Each run is the test's own, as with a process per test, so a database
+    /// still says which test ran which line. Devel::Cover's end-of-run work is
+    /// still paid once per batch. Every run, batched or not, also lists the
+    /// files that its test loaded, under `loaded`. Not with --runner.
+    #[arg(long)]
+    pub per_test_runs: bool,
     /// Don't rerun a test that fails in a batch on its own.
     ///
     /// By default it is, its result is the one that counts, and if it passes

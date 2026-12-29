@@ -1,0 +1,517 @@
+package Devel::Nacre::PerTest;
+
+# Write a run of its own for each test of a Devel::Nacre::Mux batch, as a
+# process per test would have written it:
+#
+#   perl -MDevel::Nacre::Cover=Devel::Cover+Devel::Nacre::PerTest,OPTIONS \
+#     -MDevel::Nacre::Mux -e 'Devel::Nacre::Mux::main()' t/a.t t/b.t ...
+#
+# A batch pays Devel::Cover's end-of-process walk once, but by itself it
+# writes one run for all its tests, so nothing can tell which test ran what.
+# This keeps the walk to once per process and still writes one run a test,
+# with `run` the test's file, as `$0` is with a process per test.
+#
+# How:
+#   * Around each test, the counts that Devel::Cover's XS keeps by op are
+#     copied. What went up while a test ran is that test's.
+#   * During the walk, each add_*_cover runs once for the process, and then
+#     once more for each test, with Devel::Cover's $Coverage and %Run swapped
+#     for that test's. Devel::Cover::DB::Structure::add_count hands the
+#     replays the place it gave the first call, so the numbering is the
+#     process's. The replays give exactly what Devel::Cover makes of the
+#     counts (it rearranges a condition's in place), without a copy of it.
+#   * A test that uses a module an earlier test of the batch loaded doesn't
+#     load it again, so neither the module's file-scope code nor the modules
+#     it loads would be in the test's run. A CORE::GLOBAL::require notes what
+#     each file loads and what its loading ran; a test that requires a file
+#     gets that file, what it loads, and what their loading ran, as if it
+#     had loaded them itself. Moo's and Role::Tiny's loaders return before
+#     they require a module that is loaded, and Module::Runtime's calls
+#     CORE::require, so those three are wrapped to tell it too.
+#   * Each run has `loaded`: the files of the suite (those Devel::Cover
+#     would cover) that its test loaded, by the same reckoning, less the
+#     test itself. A process of one test writes it too, from %INC once its
+#     END blocks have run; that process has no require override.
+#   * A forked child writes the run of the test it came from, from the
+#     start of that test, as a child of the test's own process would.
+#
+# What a test gets from loading is counted the way it was counted the first
+# time. So is code that runs once per process: a cache filled by one test is
+# found full by the next, which then runs less than it would on its own.
+#
+# Load it before Devel::Nacre::Parts, which goes around everything. Without a
+# batch (no test starts), it only adds `loaded`. Set NACRE_PER_TEST=0 to
+# switch it off, and NACRE_PER_TEST_STATS=FILE to add a line to FILE for each
+# batch with where its time went.
+
+BEGIN {
+  require Cwd;
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
+
+use strict;
+use warnings;
+
+our $VERSION = "0.01";
+
+# Devel::Cover versions whose add_*_cover and _report this has been checked
+# against.
+my %Known_cover = map { $_ => 1 } qw( 1.51 1.52 );
+
+my @Criteria = qw( statement branch condition subroutine );
+
+my ($Coverage, $Run);  # Devel::Cover's own $Coverage and %Run
+our $Replaying;        # in a test's add_*_cover call
+my %Last;              # criterion => what add_count last gave the process
+my @Tests;             # the tests that finished, in order
+my $Current;           # the test that is running
+my $Pid;               # of the batch, as against its children
+my %Loaded;            # file => what its loading ran, and in which test
+my %Loads;             # file => files its loading required
+my @Loading;           # the files being loaded, innermost last
+my %Kept;              # address => every named sub there has been
+my $Cvs;               # Devel::Cover's own %Cvs
+
+# Loaders that return before they require a module that %INC has, or that
+# call CORE::require, which the override doesn't see: file => the sub, and
+# whether to load through _require (else only note).
+my %Loaders = (
+  "Moo/_Utils.pm"     => [ "Moo::_Utils::_load_module",       0 ],
+  "Role/Tiny.pm"      => [ "Role::Tiny::_load_module",        0 ],
+  "Module/Runtime.pm" => [ "Module::Runtime::require_module", 1 ],
+);
+my %Preloaded;         # %INC when this loaded: Devel::Cover's, nacre's, -M's
+our $Keep_secs = 0;
+our %Secs;             # where the time goes, for NACRE_PER_TEST_STATS
+
+# The counts as they are now, copied: by op key, a count for statements and
+# times, a list of counts for branches and conditions. With $final, first
+# settle the conditions whose second operand was still to be looked at, as
+# Devel::Cover does when a process ends: a test ends here.
+sub _counts {
+  my ($final) = @_;
+  my $t0 = Time::HiRes::time();
+  my $c = Devel::Cover::coverage($final ? 1 : 0) || {};
+  my %now;
+  for my $k (qw( statement time )) {
+    $now{$k} = { %{ $c->{$k} || {} } };
+  }
+  for my $k (qw( branch condition )) {
+    my $h = $c->{$k} || {};
+    $now{$k} = { map { $_ => [ @{ $h->{$_} } ] } grep { ref $h->{$_} eq "ARRAY" } keys %$h };
+  }
+  $Secs{counts} += Time::HiRes::time() - $t0;
+  $Secs{counts_n}++;
+  \%now
+}
+
+# What went up from $old to $new. Of a condition's list only 1 to 4 count:
+# 0 is state between two ops, 5 says the op is in void context, and both
+# are taken as they are now.
+sub _delta {
+  my ($old, $new) = @_;
+  my %d;
+  for my $k (qw( statement time )) {
+    my ($o, $n) = ($old->{$k}, $new->{$k});
+    for (keys %$n) {
+      my $v = ($n->{$_} || 0) - ($o->{$_} || 0);
+      $d{$k}{$_} = $v if $v > 0;
+    }
+  }
+  for my $k (qw( branch condition )) {
+    my ($o, $n) = ($old->{$k}, $new->{$k});
+    for my $key (keys %$n) {
+      my ($was, $is) = ($o->{$key} || [], $n->{$key});
+      my @v = map { ($is->[$_] || 0) - ($was->[$_] || 0) } 0 .. $#$is;
+      @v[ grep { $_ == 0 || $_ == 5 } 0 .. $#$is ] = @{$is}[ grep { $_ == 0 || $_ == 5 } 0 .. $#$is ]
+        if $k eq "condition";
+      my @counted = $k eq "condition" ? grep { $_ >= 1 && $_ <= 4 } 0 .. $#v : 0 .. $#v;
+      $d{$k}{$key} = \@v if grep { ($v[$_] || 0) > 0 } @counted;
+    }
+  }
+  \%d
+}
+
+# Add the counts of $from to $to, which may be undefined.
+sub _add {
+  my ($to, $from) = @_;
+  for my $k (qw( statement time )) {
+    $to->{$k}{$_} += $from->{$k}{$_} for keys %{ $from->{$k} || {} };
+  }
+  for my $k (qw( branch condition )) {
+    for my $key (keys %{ $from->{$k} || {} }) {
+      my ($t, $f) = ($to->{$k}{$key} ||= [], $from->{$k}{$key});
+      for (0 .. $#$f) {
+        if ($k eq "condition" && ($_ == 0 || $_ == 5)) { $t->[$_] = $f->[$_] }
+        else { $t->[$_] = ($t->[$_] || 0) + ($f->[$_] || 0) }
+      }
+    }
+  }
+  $to
+}
+
+# Take the counts of $less from $from: what loading a file ran, without what
+# loading the files it loaded ran.
+sub _subtract {
+  my ($from, $less) = @_;
+  for my $k (qw( statement time )) {
+    for (keys %{ $less->{$k} || {} }) {
+      next unless exists $from->{$k}{$_};
+      $from->{$k}{$_} -= $less->{$k}{$_};
+      delete $from->{$k}{$_} if $from->{$k}{$_} <= 0;
+    }
+  }
+  for my $k (qw( branch condition )) {
+    for my $key (keys %{ $less->{$k} || {} }) {
+      my $f = $from->{$k}{$key} or next;
+      my $l = $less->{$k}{$key};
+      for (0 .. $#$l) {
+        next if $k eq "condition" && ($_ == 0 || $_ == 5);
+        $f->[$_] = ($f->[$_] || 0) - ($l->[$_] || 0);
+      }
+    }
+  }
+  $from
+}
+
+# Hold on to every named sub there is, so that a sub one test replaces is
+# still there for the walk, with what the tests before ran in it. With a
+# process per test, Devel::Cover's CHECK does that for the subs the test
+# loads when it compiles; in a batch the tests compile after CHECK.
+my (%Stash_size, %Stash_kids);
+
+sub _keep {
+  my $t = Time::HiRes::time();
+  my @todo = ("main::");
+  my %seen;
+  no strict "refs";
+  while (defined(my $pkg = shift @todo)) {
+    next if $seen{$pkg}++;
+    my $stash = \%{$pkg};
+    # a package with as many names as last time has no sub we haven't kept
+    my $size = keys %$stash;
+    if (($Stash_size{$pkg} // -1) == $size) {
+      push @todo, @{ $Stash_kids{$pkg} };
+      next;
+    }
+    my @kids;
+    for my $name (keys %$stash) {
+      my $glob = $stash->{$name};
+      if ($name =~ /::\z/) {
+        push @kids, $pkg eq "main::" ? $name : "$pkg$name";
+        next;
+      }
+      next unless ref \$glob eq "GLOB";
+      my $code = *{$glob}{CODE} or next;
+      $Kept{ 0 + $code } //= $code;
+    }
+    ($Stash_size{$pkg}, $Stash_kids{$pkg}) = ($size, \@kids);
+    push @todo, @kids;
+  }
+  $Keep_secs += Time::HiRes::time() - $t;
+}
+
+# Would Devel::Cover count the file that requiring $file loads?
+sub _covered {
+  my ($file) = @_;
+  my @paths = $file =~ m{\A\.{0,2}/} ? ($file) : map { "$_/$file" } grep { !ref } @INC;
+  my ($path) = grep { -f } @paths or return 0;
+  Devel::Cover::use_file($path)
+}
+
+# A require that failed in here says so at the line of its caller, as it
+# would have without the override.
+sub _rethrow {
+  my ($err) = @_;
+  my ($i, $file, $line) = (0);
+  do { (undef, $file, $line) = caller $i++ } while defined $file && $file eq __FILE__;
+  $err =~ s/ at \Q${\ __FILE__}\E line \d+\.\n\z/ at $file line $line.\n/ if defined $file && !ref $err;
+  die $err;
+}
+
+# Load a file that Devel::Cover doesn't count, noting what it loads.
+sub _load {
+  my ($file) = @_;
+  push @Loading, $file;
+  my ($ok, $r, $err);
+  {
+    local $@;
+    $ok  = eval { $r = CORE::require($file); 1 };
+    $err = $@;
+  }
+  pop @Loading;
+  _rethrow($err) unless $ok;
+  _wrap_loader($file) if $Loaders{$file};
+  $r
+}
+
+sub _is_file { defined $_[0] && !ref $_[0] && $_[0] =~ m{\.p[lmh]\z|/} }
+
+# A file that a test asks for, loaded or not: what loading it ran counts for
+# the test, and so do the files that loading it loaded.
+sub _note {
+  my ($file) = @_;
+  $Loads{ $Loading[-1] }{$file} = 1 if @Loading;
+  $Current->{required}{$file} = 1 if $Current;
+}
+
+sub _module_file {
+  my ($module) = @_;
+  return unless defined $module && !ref $module && $module =~ /\A[A-Za-z_]\w*(?:::\w+)*\z/;
+  (my $file = "$module.pm") =~ s{::}{/}g;
+  $file
+}
+
+# Done when the loader's file has loaded, so that the modules that import
+# the sub get the wrapper.
+sub _wrap_loader {
+  my ($file) = @_;
+  my $loader = delete $Loaders{$file} or return;
+  my ($name, $load) = @$loader;
+  no strict "refs";
+  no warnings "redefine";
+  my $orig = defined &$name ? \&$name : return;
+  my $wrap = sub {
+    my $f = _module_file($_[0]);
+    if (defined $f) { $load ? _require($f) : _note($f) }
+    goto &$orig;
+  };
+  Scalar::Util::set_prototype(\&$wrap, prototype $orig);
+  *$name = $wrap;
+}
+
+sub _require {
+  my ($file) = @_;
+  return CORE::require($file) unless _is_file($file);
+  _note($file);
+  return CORE::require($file) if exists $INC{$file};
+  # Only what loading a covered file runs is worth counting; the rest only
+  # says what it loads.
+  return _load($file) unless _covered($file);
+  my $before = _counts();
+  push @Loading, $file;
+  my ($ok, $r, $err);
+  {
+    local $@;
+    $ok  = eval { $r = CORE::require($file); 1 };
+    $err = $@;
+  }
+  pop @Loading;
+  _keep() if $ok && !@Loading && $Current;
+  _wrap_loader($file) if $ok && $Loaders{$file};
+  if ($ok) {
+    my $ran = _delta($before, _counts());
+    _subtract($ran, $Loaded{$_}{ran}) for grep { ($Loaded{$_}{by} // "") eq $file } keys %Loaded;
+    $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
+  }
+  _rethrow($err) unless $ok;
+  $r
+}
+
+# The files that requiring these loads, or loaded when it was first done.
+sub _closure {
+  my %seen;
+  my @todo = @_;
+  while (defined(my $f = shift @todo)) {
+    next if $seen{$f}++;
+    push @todo, keys %{ $Loads{$f} || {} };
+  }
+  keys %seen
+}
+
+# What a test's run says that it loaded: the files that these %INC keys
+# name, as Devel::Cover names them, if Devel::Cover would cover them, less
+# those loaded before the first test, and less the test.  The covered files
+# are the suite's: a file outside is loaded, or not, by whatever ran first.
+sub _loaded {
+  my ($test, @keys) = @_;
+  my $self = Devel::Cover::normalised_file($test);
+  [ sort grep { $_ ne $self } map { Devel::Cover::normalised_file($_) }
+      grep { defined && Devel::Cover::use_file($_) } map { $INC{$_} } grep { !$Preloaded{$_} } @keys ]
+}
+
+# What a process of one test loaded, when its END blocks have run and
+# before Devel::Cover's, which load modules of their own.
+my $Solo_loaded;
+END { $Solo_loaded = _loaded($0, keys %INC) unless defined $Pid }
+
+sub before_test {
+  my (undef, $file) = @_;
+  _end_test() if $Current;
+  # Only a batch needs to see a require of a file that is loaded already.
+  unless (defined $Pid) {
+    no warnings "once";
+    *CORE::GLOBAL::require = \&_require;
+    _wrap_loader($_) for grep { $INC{$_} } keys %Loaders;
+  }
+  $Pid //= $$;
+  $Current = {
+    test     => $file,
+    before   => _counts(),
+    inc      => { map { $_ => 1 } keys %INC },
+    required => {},
+    start    => Devel::Cover::get_elapsed() / 1e6,
+  };
+}
+
+sub after_test { _end_test() }
+
+sub _end_test {
+  my $t = $Current or return;
+  undef $Current;
+  my $ran = _delta(delete $t->{before}, _counts(1));
+  my @files = _closure(keys %{ delete $t->{required} });
+  # what loading the files it uses ran, when that was in an earlier test
+  for my $f (@files) {
+    my $l = $Loaded{$f} or next;
+    _add($ran, $l->{ran}) unless ($l->{test} // 0) == $t;
+  }
+  my $inc = delete $t->{inc};
+  push @files, grep { !$inc->{$_} } keys %INC;
+  $t->{files}  = { map { Devel::Cover::normalised_file($_) => 1 } grep { defined } map { $INC{$_} } @files };
+  $t->{loaded} = _loaded($t->{test}, @files);
+  _keep();
+  $t->{coverage} = $ran;
+  $t->{finish}   = Devel::Cover::get_elapsed() / 1e6;
+  push @Tests, $t;
+}
+
+# Run a test's add_*_cover: Devel::Cover's state is the test's for the call.
+sub _replay {
+  my ($t, $add, @args) = @_;
+  my %process = %$Run;
+  my $coverage = $$Coverage;
+  %$Run = (%process, count => $t->{count} ||= {}, vec => $t->{vec} ||= {});
+  $$Coverage = $t->{coverage};
+  my $ok = eval { $add->(@args); 1 };
+  my $err = $@;
+  @$t{qw( count vec )} = @$Run{qw( count vec )};
+  %$Run = %process;
+  $$Coverage = $coverage;
+  die $err unless $ok;
+}
+
+# The runs of the tests, in place of the process's.
+sub _runs {
+  my ($id, $process) = @_;
+  my %runs;
+  my ($time, $pid) = split /\./, $id;
+  my $files = $process->{count} || {};
+  for my $t (@Tests) {
+    my %run = (%$process, run => $t->{test}, start => $t->{start}, finish => $t->{finish}, loaded => $t->{loaded});
+    my ($count, $vec, $own) = ({}, {}, $t->{count} || {});
+    for my $file (grep { $t->{files}{$_} || $own->{$_} } keys %$files) {
+      my ($all, $mine) = ($files->{$file}, $own->{$file} || {});
+      for my $crit (keys %$all) {
+        if ($crit eq "statement" || $crit eq "subroutine") {
+          my $n = @{ $all->{$crit} };
+          $count->{$file}{$crit} = [ map { $mine->{$crit}[$_] || 0 } 0 .. $n - 1 ];
+          my $v = "";
+          vec($v, $_, 1) = $count->{$file}{$crit}[$_] ? 1 : 0 for 0 .. $n - 1;
+          $vec->{$file}{$crit} = { vec => $v, size => $n };
+        } elsif ($crit eq "time") {
+          $count->{$file}{time} = $mine->{time} if $mine->{time};
+        } elsif ($crit eq "pod") {
+          $count->{$file}{pod} = $all->{pod};
+          $vec->{$file}{pod}   = $process->{vec}{$file}{pod} if $process->{vec}{$file}{pod};
+        } else {
+          $count->{$file}{$crit} = $mine->{$crit} if $mine->{$crit};
+          $vec->{$file}{$crit}   = $t->{vec}{$file}{$crit} if $t->{vec}{$file}{$crit};
+        }
+      }
+    }
+    $run{count}   = $count;
+    $run{vec}     = $vec;
+    $run{digests} = { map { $_ => $process->{digests}{$_} } grep { exists $process->{digests}{$_} } keys %$count };
+    my $name;
+    do { $name = sprintf "%s.%s.%05d", $time, $pid, rand 2**16 } while $runs{$name};
+    $runs{$name} = \%run;
+  }
+  \%runs
+}
+
+sub import {
+  return if defined $ENV{NACRE_PER_TEST} && !$ENV{NACRE_PER_TEST};
+  return unless $INC{"Devel/Cover.pm"} && defined &Devel::Cover::_report;
+  return unless $Known_cover{$Devel::Cover::VERSION // ""};
+  return if $Coverage;  # once
+  require Devel::Nacre::Parts;
+  $Coverage = Devel::Nacre::Parts::_lexical('$Coverage', qw( add_statement_cover ));
+  $Run      = Devel::Nacre::Parts::_lexical('%Run',      qw( add_statement_cover ));
+  $Cvs      = Devel::Nacre::Parts::_lexical('%Cvs',      qw( check_files ));
+  require Time::HiRes;
+  require B;
+  require Scalar::Util;
+  no warnings qw( once redefine );
+  push @Devel::Nacre::Mux::Hooks, __PACKAGE__;
+  %Preloaded = map { $_ => 1 } keys %INC;
+
+  my $add_count = \&Devel::Cover::DB::Structure::add_count;
+  *Devel::Cover::DB::Structure::add_count = sub {
+    my (undef, $criterion) = @_;
+    return ($Last{$criterion}[0], 0) if $Replaying;
+    my @r = $add_count->(@_);
+    $Last{$criterion} = [@r];
+    wantarray ? @r : $r[0]
+  };
+
+  for my $crit (@Criteria) {
+    my $name = "Devel::Cover::add_${crit}_cover";
+    no strict "refs";
+    my $add = \&$name;
+    # Statements and subs need replaying only for the tests that ran them;
+    # a branch's or a condition's counts have a shape, made in the call.
+    my $some = $crit eq "statement" || $crit eq "subroutine";
+    *$name = sub {
+      $add->(@_);
+      return if $Replaying || !@Tests;
+      my $key = $some && Devel::Cover::get_key($_[0]);
+      local $Replaying = 1;
+      for my $t (@Tests) {
+        next if $some
+          && !exists $t->{coverage}{statement}{$key}
+          && !exists $t->{coverage}{time}{$key};
+        _replay($t, $add, @_);
+      }
+      return;
+    };
+  }
+
+  my $report = \&Devel::Cover::_report;
+  *Devel::Cover::_report = sub {
+    # A child that a test forked writes that test's run alone.
+    @Tests = () if defined $Pid && $$ != $Pid;
+    # the test that ended the process, with its END blocks
+    _end_test();
+    my $t0 = Time::HiRes::time();
+    my $runs;
+    if (@Tests) {
+      for my $code (values %Kept) {
+        my $cv = B::svref_2object($code);
+        $Cvs->{$cv} ||= $cv if Devel::Cover::check_file($cv);
+      }
+      $runs = \&_runs;
+    } else {
+      # a process of one test, or no batch at all
+      my $loaded = $Solo_loaded // _loaded($0, keys %INC);
+      $runs = sub { my ($id, $process) = @_; +{ $id => { %$process, loaded => $loaded } } };
+    }
+    # the database that _report writes gets the runs in place of the process's
+    my $new = \&Devel::Cover::DB::new;
+    local *Devel::Cover::DB::new = sub {
+      my ($class, %args) = @_;
+      if (ref $args{runs} eq "HASH" && keys %{ $args{runs} } == 1) {
+        $args{runs} = $runs->(%{ $args{runs} });
+      }
+      $new->($class, %args)
+    };
+    my @r = $report->(@_);
+    if ($ENV{NACRE_PER_TEST_STATS} && @Tests) {
+      open my $log, ">>", $ENV{NACRE_PER_TEST_STATS} or die "$ENV{NACRE_PER_TEST_STATS}: $!";
+      printf $log "per-test %d: tests %d, counts %.2fs (%d), keep %.2fs, report %.2fs, keys %d\n", $$, scalar @Tests, $Secs{counts} // 0, $Secs{counts_n} // 0, $Keep_secs, Time::HiRes::time() - $t0, scalar keys %{ Devel::Cover::coverage(0)->{statement} || {} };
+    }
+    @r
+  };
+}
+
+1

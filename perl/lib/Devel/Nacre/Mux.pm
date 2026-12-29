@@ -742,10 +742,17 @@ sub _reset_frameworks {
 # --mux-hook: a module of the suite's own with before_test/after_test
 my $Hook = $ENV{NACRE_MUX_HOOK};
 
+# nacre's add-ons with before_test/after_test (Devel::Nacre::PerTest). They
+# go inside the suite's hook: what that does to put things back is no test's.
+our @Hooks;
+
 sub _hook {
   my ($when, $file) = @_;
-  return unless $Hook && $Hook->can($when);
-  eval { $Hook->$when($file); 1 } or print STDERR "Devel::Nacre::Mux: $Hook->$when: $@";
+  my @hooks = grep { $_ && $_->can($when) } $Hook, @Hooks;
+  @hooks = reverse @hooks if $when eq "after_test";
+  for my $h (@hooks) {
+    eval { $h->$when($file); 1 } or print STDERR "Devel::Nacre::Mux: $h->$when: $@";
+  }
 }
 
 sub _reset_test_state {

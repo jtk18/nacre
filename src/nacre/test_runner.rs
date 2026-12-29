@@ -51,6 +51,10 @@ pub const PERL_MODULES: &[(&str, &str)] = &[
         include_str!("../../perl/lib/Devel/Nacre/Parts.pm"),
     ),
     (
+        "Devel/Nacre/PerTest.pm",
+        include_str!("../../perl/lib/Devel/Nacre/PerTest.pm"),
+    ),
+    (
         "Devel/Nacre/Cover.pm",
         include_str!("../../perl/lib/Devel/Nacre/Cover.pm"),
     ),
@@ -300,6 +304,9 @@ pub struct TestOptions {
     pub timeout: Option<Duration>,
     /// Module for Devel::Nacre::Mux's before_test/after_test calls.
     pub mux_hook: Option<String>,
+    /// Write a run for each test of a batch, and in every run the files that
+    /// its test loaded (Devel::Nacre::PerTest).
+    pub per_test: bool,
     /// Rerun each test that fails in a batch, or skips itself after another
     /// test, in a process of its own, and take that result (see
     /// [`TestResult::batch_failed`]).
@@ -611,6 +618,9 @@ impl Coverage {
             addons += &format!("+Devel::Nacre::ForkCheck={}", c.addon);
         } else if opts.accel {
             addons += "+Devel::Nacre::Accel";
+        }
+        if opts.per_test && opts.runner.is_none() {
+            addons += "+Devel::Nacre::PerTest";
         }
         if opts.parts() {
             // last: it goes around the others
@@ -1676,6 +1686,7 @@ mod tests {
             tmpdir_per_job: false,
             timeout: None,
             mux_hook: None,
+            per_test: false,
             retry_alone: true,
             dir: ".".into(),
             parts_dir: None,
