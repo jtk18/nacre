@@ -170,7 +170,12 @@ It cannot undo these:
   test removes the `Str` type from Types::Standard on purpose, and seven
   tests run after it in the same process fail;
 * objects that outlive the test;
-* `eval { exit }`.
+* `eval { exit }`;
+* a file that an earlier test loaded, when a test requires it by another
+  path (`require "$FindBin::Bin/../bin/tool"` after `require "./bin/tool"`).
+  Perl takes it for a new file and compiles it again, so its subs are
+  redefined, and a file with fatal warnings dies. The retry below runs such
+  a test alone.
 
 Tests that check that something is *not* loaded fail in any shared process.
 
