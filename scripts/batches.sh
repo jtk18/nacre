@@ -131,7 +131,8 @@ done
 # Test::NoWarnings and Carp::Always change %SIG, and the batch puts back what
 # they keep, rather than end the process after each test that uses them. So
 # the tests give the results that they give on their own, in one process.
-if perl -MTest::NoWarnings -MCarp::Always -e1 2>/dev/null; then
+# (`-MTest::NoWarnings -e1` would fail: it runs its test, without a plan.)
+if perl -e 'require Test::NoWarnings; require Carp::Always' 2>/dev/null; then
   mkdir -p "$WORK/handlers/t" "$WORK/handlers/tmp"
   cd "$WORK/handlers"
   cat >t/a.t <<'EOF'
@@ -172,6 +173,35 @@ EOF
   verdicts alone.json >want
   verdicts batch.json >got
   diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings or Carp::Always: not as alone)"; exit 1; }
+  # A test library that uses Test::NoWarnings does so once per process, so its
+  # tests can't share one, not even after a test that says `use` itself too.
+  mkdir -p "$WORK/helper/t" "$WORK/helper/lib"
+  cd "$WORK/helper"
+  cat >lib/MyTest.pm <<'EOF'
+package MyTest;
+use Test::More;
+use Test::NoWarnings;
+sub import { no strict "refs"; *{"main::$_"} = \&{"Test::More::$_"} for qw(ok done_testing) }
+1;
+EOF
+  cat >t/a.t <<'EOF'
+use Test::NoWarnings; use MyTest; ok 1, "both"; Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  cat >t/b.t <<'EOF'
+use MyTest; warn "loud\n"; ok 1, "after both"; Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  cat >t/c.t <<'EOF'
+use MyTest; ok 1, "quiet"; Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  cat >t/d.t <<'EOF'
+use MyTest; warn "loud\n"; ok 1, "after a quiet one"; Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  "$NACRE" test -l -j1 --no-cover --no-retry --results alone.json t >out 2>&1 || true # two fail
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 --results batch.json t >out 2>&1 || true
+  verdicts alone.json >want
+  verdicts batch.json >got
+  grep -q "t/b.t not ok" want || { cat out; echo "batches: FAILED (the test library check checks nothing)"; exit 1; }
+  diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings through a test library: not as alone)"; exit 1; }
 fi
 # A test starts with $? at 0, as it does in a new perl, whatever the test
 # before it in the batch ran. At -j1 the first two of four files share a process.

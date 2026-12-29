@@ -27,7 +27,8 @@ package Devel::Nacre::Mux;
 #   * signal, __WARN__ and __DIE__ handlers that a module installed (as
 #     Test::Warnings does): only loading the module again would bring them
 #     and what they keep back. Not those of Test::NoWarnings and
-#     Carp::Always, which are put back (see below).
+#     Carp::Always, which are put back (see below), unless the test got
+#     them through another module.
 #
 # TOKEN comes from $NACRE_MUX_TOKEN, so test output can't fake a marker.
 # EXIT is what the test file would have exited with on its own as far as
@@ -379,10 +380,41 @@ sub _others_handler {
   undef
 }
 
-# Is this the file of a module whose handlers _reset_handlers takes back?
+# Is this the file of a module whose handlers _reset_handlers takes back? Not
+# if another module loads it for the tests (a test library with `use
+# Test::NoWarnings` in it): that one is loaded once, so the next test to use
+# it would get no handler, and would pass whatever it warns about. Nor if it
+# is a version that keeps its state elsewhere.
 sub _taken_back {
   my ($f) = @_;
-  grep { defined $INC{$_} && $INC{$_} eq $f } "Test/NoWarnings.pm", "Carp/Always.pm"
+  if (($INC{"Test/NoWarnings.pm"} // "") eq $f) {
+    my $v = eval { _pad_vars(\&Test::NoWarnings::clear_warnings) } || {};
+    return ref $v->{'@WARNINGS'} eq "ARRAY" && !_named_by_module("Test::NoWarnings");
+  }
+  if (($INC{"Carp/Always.pm"} // "") eq $f) {
+    # old versions keep the handlers in %OLD_SIG, not the classes it is on for
+    return !grep({ $_ eq "__DIE__" } _carp_always_on()) && !_named_by_module("Carp::Always");
+  }
+  0
+}
+
+# Does the code of a loaded file name this module? Not its own, nor a test:
+# `do` puts those in %INC too.
+my (%Named, %Tests);
+sub _named_by_module {
+  my ($module) = @_;
+  (my $own = $module) =~ s{::}{/}g;
+  for my $k (keys %INC) {
+    my $f = $INC{$k};
+    next if !defined $f || ref $f || $k =~ m{\A\Q$own\E(?:/|\.pm\z)} || $Tests{$k} || $f eq __FILE__;
+    return 1 if $Named{$module}{$f} //= do {
+      my $src = _source($f);
+      $src =~ s/^__(?:END|DATA)__\b.*//ms;
+      $src =~ s/^=[a-zA-Z].*?(?:^=cut\b[^\n]*|\z)//msg;
+      $src =~ /^[^#\n]*\b\Q$module\E\b/m ? 1 : 0;
+    };
+  }
+  0
 }
 
 # The classes that Carp::Always is turned on for (it and its subclasses).
@@ -624,6 +656,7 @@ sub _run_one {
       : "./$file";
     no strict "refs";
     local $Devel::Nacre::Mux::File = $path;
+    $Tests{$path} = 1;
     if (!-f $file || !-r _) {
       # `do` would quietly return undef; perl itself exits 2
       print STDERR qq{Can't open perl script "$file": } . (-e _ ? "Permission denied" : "No such file or directory") . "\n";
