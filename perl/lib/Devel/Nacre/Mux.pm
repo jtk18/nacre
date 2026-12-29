@@ -382,6 +382,29 @@ sub _others_handler {
   undef
 }
 
+# An override in CORE::GLOBAL:: that the test's modules installed, such as
+# Test::MockFile's open: code compiled after the test would call it, and a
+# second load of the module would not install it again. nacre's own (exit,
+# --per-test-runs' require) are not the test's.
+# Overrides that only pass through to the builtin, as Contextual::Return's
+# caller does when there was none before it: key in %INC => [ names ].
+my %Passes_through = ("Contextual/Return.pm" => ["caller"]);
+sub _others_global {
+  my ($before) = @_;
+  require B;
+  no strict "refs";
+  for my $k (sort keys %CORE::GLOBAL::) {
+    next unless defined &{"CORE::GLOBAL::$k"};
+    my $cv = \&{"CORE::GLOBAL::$k"};
+    next if ref $before->{$k} && $before->{$k} == $cv;
+    my $f = B::svref_2object($cv)->FILE;
+    next if $f =~ m{/Devel/Nacre/[^/]+\.pm\z};
+    next if grep { ($INC{$_} // "") eq $f && grep { $_ eq $k } @{ $Passes_through{$_} } } keys %Passes_through;
+    return "CORE::GLOBAL::$k is from $f";
+  }
+  undef
+}
+
 # Is this the file of a module whose handlers _reset_handlers takes back? Not
 # if it is a version that keeps its state elsewhere, nor if a test library
 # loads both modules: which one's __WARN__ handler stays depends on the order.
@@ -707,6 +730,7 @@ sub _run_one {
   my %inc_before  = (%INC, map { $_ => $Library{$_}[0] } keys %Library);
   my %env_before  = %ENV;
   my %carp_before = map { $_ => 1 } _carp_always_on();
+  my %global_before = do { no strict "refs"; map { $_ => \&{"CORE::GLOBAL::$_"} } grep { defined &{"CORE::GLOBAL::$_"} } keys %CORE::GLOBAL:: };
 
   local $0    = $file;
   local @ARGV = ();
@@ -761,7 +785,7 @@ sub _run_one {
       my @names = grep !$main_before{$_}, _main_names();
       my %test  = (cwd => $cwd, map { $_ => 1 } $file, $path, "./$file");
       my $why   = _others_code(\%test, \@names, _gone(\@declared, \%pkgs_before))
-        // _others_handler(\%test, \%sig);
+        // _others_handler(\%test, \%sig) // _others_global(\%global_before);
       if (defined $why) {
         $why =~ s/\s+/ /g;
         print { $saved->{out} } "# nacre-mux $Token last $i $why\n";
