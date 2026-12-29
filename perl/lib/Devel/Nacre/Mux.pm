@@ -718,8 +718,9 @@ sub _run_one {
   local ($/, $\, $,, $", $;) = ("\n", undef, undef, " ", "\034");
   local $^W = ($shebang && $shebang =~ /\s-\w*w/) ? 1 : $^W;
   local ($@, $!, $_);
-  # a new perl starts at 0, whatever the test before this one ran
-  local $? = 0;
+  # a new perl starts at 0, whatever the test before this one ran; not
+  # local, as exit() in a child the test forks unwinds to here
+  $? = 0;
   my %sig   = %SIG;
   my $umask = umask;
   my $cwd   = $saved->{cwd};
