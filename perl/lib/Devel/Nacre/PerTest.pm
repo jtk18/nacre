@@ -79,6 +79,8 @@ my %Loads;             # file => files its loading required
 my @Loading;           # the files being loaded, innermost last
 my %Kept;              # address => every named sub there has been
 my $Cvs;               # Devel::Cover's own %Cvs
+my (%Ends, %End_files); # the END blocks of the suite's modules, and the files with one
+my $Before_ends;       # the counts when all that is left to run is END blocks
 my %Hidden;            # key in %INC => its value, for what this test has not asked for
 
 # Loaders that return before they require a module that %INC has, or that
@@ -251,6 +253,19 @@ sub _load {
   $r
 }
 
+# Hold on to a module's END blocks. Devel::Cover looks for them when the first
+# of its own runs; those compiled after it put that in its place are gone then.
+sub _hold_ends {
+  my $av = B::end_av();
+  return unless $av->isa("B::AV");
+  for my $cv (grep { $_->isa("B::CV") && !$Ends{$$_} } $av->ARRAY) {
+    my $path = $cv->FILE;
+    next unless defined $path && Devel::Cover::use_file($path);
+    $Ends{$$cv} = $cv->object_2svref;
+    $End_files{ Devel::Cover::normalised_file($path) } = 1;
+  }
+}
+
 sub _is_file { defined $_[0] && !ref $_[0] && $_[0] =~ m{\.p[lmh]\z|/} }
 
 # A file that a test asks for, loaded or not: what loading it ran counts for
@@ -348,6 +363,7 @@ sub _require {
     my $ran = _delta($before, _counts());
     _subtract($ran, $Loaded{$_}{ran}) for grep { ($Loaded{$_}{by} // "") eq $file } keys %Loaded;
     $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
+    _hold_ends();
     (my $pkg = $file) =~ s{/}{::}g;
     $Loads{$file}{$_} = 1 for $pkg =~ s/\.pm\z// ? grep({ $_ ne $file } _parents($pkg)) : ();
   }
@@ -409,6 +425,22 @@ sub test_ran {
 }
 
 sub after_test { _end_test() }
+
+# The last test of the process is done. What runs now, once for all of them,
+# goes to each test that loaded a file with an END block, as far as it is in
+# files that the test loaded.
+sub tests_done {
+  _end_test();
+  $Before_ends = _counts(1);
+}
+
+sub _add_ends {
+  my $ran = _delta($Before_ends, _counts(1));
+  for my $t (grep { grep { $End_files{$_} } keys %{ $_->{files} } } @Tests) {
+    $t->{own} = { map { $_ => 1 } keys %{ $t->{coverage}{statement} || {} } };
+    _add($t->{coverage}, $ran);
+  }
+}
 
 sub _end_test {
   my $t = $Current or return;
@@ -531,7 +563,7 @@ sub import {
           && !exists $t->{coverage}{statement}{$key}
           && !exists $t->{coverage}{time}{$key};
         # code that ran was loaded, whether or not that was seen
-        $t->{ran}{$Devel::Cover::File} = 1 if $some;
+        $t->{ran}{$Devel::Cover::File} = 1 if $some && (!$t->{own} || $t->{own}{$key});
         _replay($t, $add, @_);
       }
       return;
@@ -541,13 +573,18 @@ sub import {
   my $report = \&Devel::Cover::_report;
   *Devel::Cover::_report = sub {
     # A child that a test forked writes that test's run alone.
-    @Tests = () if defined $Pid && $$ != $Pid;
-    # the test that ended the process, with its END blocks
+    if (defined $Pid && $$ != $Pid) {
+      @Tests = ();
+      undef $Before_ends;
+    }
     _end_test();
+    _add_ends() if $Before_ends;
     my $t0 = Time::HiRes::time();
     my $runs;
     if (@Tests) {
-      for my $code (values %Kept) {
+      my $ends = Devel::Cover::get_ends();
+      delete @Ends{ map { $$_ } $ends->ARRAY } if $ends->isa("B::AV");
+      for my $code (values %Kept, values %Ends) {
         my $cv = B::svref_2object($code);
         $Cvs->{$cv} ||= $cv if Devel::Cover::check_file($cv);
       }

@@ -874,6 +874,7 @@ sub _run_one {
       if (defined $why) {
         $why =~ s/\s+/ /g;
         print { $saved->{out} } "# nacre-mux $Token last $i $why\n";
+        _tell("tests_done");
         # Devel::Cover and the END blocks do the rest
         CORE::exit($exit & 255);
       }
@@ -980,6 +981,7 @@ sub _finish {
     _reset_test_state();
     Test::Builder->new->no_ending(1);
   }
+  _tell("tests_done");
 }
 
 1
