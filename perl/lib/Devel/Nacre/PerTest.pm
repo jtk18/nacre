@@ -95,13 +95,10 @@ sub _counts {
   my $t0 = Time::HiRes::time();
   my $c = Devel::Cover::coverage($final ? 1 : 0) || {};
   my %now;
-  for my $k (qw( statement time )) {
-    $now{$k} = { %{ $c->{$k} || {} } };
-  }
-  for my $k (qw( branch condition )) {
-    my $h = $c->{$k} || {};
-    $now{$k} = { map { $_ => [ @{ $h->{$_} } ] } grep { ref $h->{$_} eq "ARRAY" } keys %$h };
-  }
+  # With threads, these hashes don't share their keys as others do, and perl
+  # (5.34) gets the strings wrong that it makes of them: a copy by hand, or
+  # just `keys`, can crash it later. Storable's copy is safe.
+  $now{$_} = Storable::dclone($c->{$_} || {}) for qw( statement time branch condition );
   $Secs{counts} += Time::HiRes::time() - $t0;
   $Secs{counts_n}++;
   \%now
@@ -448,6 +445,7 @@ sub import {
   require Time::HiRes;
   require B;
   require Scalar::Util;
+  require Storable;
   no warnings qw( once redefine );
   push @Devel::Nacre::Mux::Hooks, __PACKAGE__;
   %Preloaded = map { $_ => 1 } keys %INC;
