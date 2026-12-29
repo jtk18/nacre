@@ -248,6 +248,51 @@ then be reported as covered. Until the end of the run this takes disk space
 for a structure of every file in every process: for PPI (93 files) 0.5 MB
 per process.
 
+### One run per test: `--per-test-runs`
+
+A batch writes one Devel::Cover run for all of its tests, so the database
+cannot say which test ran which line. With `--per-test-runs`, each test of
+a batch gets a run of its own, with `run` set to the test file, as with a
+process per test. The end-of-process walk is still paid once per batch.
+
+Each run, batched or not, also has `loaded`: the files of the suite that
+the test loaded, other than the test itself. "The files of the suite" are
+those that Devel::Cover would cover, so `+ignore` and `+select` change
+the list. A tool that runs only the tests that a change can break needs
+this list for a file whose code all runs at load time. Such a file has
+nothing to count after the test that loaded it first.
+
+A module that an earlier test of the batch loaded is not loaded again. So
+the flag puts a `CORE::GLOBAL::require` in each batch. It records what
+each file loads, and what loading it ran. A test that requires a file then
+gets that file, the files that it loads, and what their loading ran, as if
+it had loaded them itself. Moo, Role::Tiny and Module::Runtime load modules
+in ways that the override does not see, so their loaders are wrapped too.
+`--per-test-runs` changes these things:
+
+* each batch costs more. On 59 tests of one suite at `-j4`, CPU time was
+  81 s with a process per test, 39 s with `--batch 20`, and 49 s with
+  `--batch 20 --per-test-runs`. The database holds one run per test;
+* a require through the override has one more stack frame, so `caller`
+  at the file scope of a required file sees that frame. A suite that sets
+  a `CORE::GLOBAL::require` of its own after the batch starts replaces
+  the override;
+* B::Deparse writes a `require` in the text of a branch or a condition
+  as `require(...)` in a batch, and as `require ...` without one;
+* what a test gets from loading a file is counted as it was the first
+  time, and the other effects of a batch above still apply: code that runs
+  once per process runs once per batch;
+* a loader that returns early for a module that is loaded, other than
+  those of Moo, Role::Tiny and Module::Runtime, hides the module from the
+  tests after the first one that loaded it.
+
+`scripts/per-test-runs.sh` runs a suite with a process per test, and then
+in batches, and compares what each test ran and what it loaded. It
+compares which lines ran, not how often. Give it a distribution and the
+options of `nacre test` to run it on your own suite:
+
+    scripts/per-test-runs.sh ~/src/My-Dist -l
+
 ## Your own multiplexer: `--runner`
 
 If you already batch your tests, keep doing it:

@@ -52,7 +52,13 @@ ACCEL_DISTS ?= Moo PPI Mojolicious Template-Toolkit
 accel-check:
 	scripts/accel-check.sh $(ACCEL_DISTS)
 
-.PHONY: build test all corpus compare bench profile accel-check help
+# Collection: does --per-test-runs give each batched test the run that a
+# process of its own gives it? The fixtures and a suite of mocks; give a
+# dist with PER_TEST_DIST=path.
+per-test-check: build
+	scripts/per-test-runs.sh $(PER_TEST_DIST)
+
+.PHONY: build test all corpus compare bench profile accel-check per-test-check help
 
 help:
-	@echo "usage: make [debug=1] [build|test|corpus|compare|bench|profile|accel-check]"
+	@echo "usage: make [debug=1] [build|test|corpus|compare|bench|profile|accel-check|per-test-check]"

@@ -57,13 +57,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template-mb-podcov-nowarn-carp-mockmodule-ctxreturn-testexc-moose
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template-mb-podcov-nowarn-carp-mockmodule-ctxreturn-testexc-moose-moo
       - name: Install Devel::Cover ${{ matrix.dc }}
         run: |
           cpanm -n --quiet -L ~/perl5 \
             Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal Template Module::Build \
             Pod::Coverage Test::NoWarnings Carp::Always Test::MockModule Contextual::Return \
-            Test::Exception Moose
+            Test::Exception Moose Moo
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
       - name: Choose the JSON backend
@@ -80,6 +80,8 @@ jobs:
       - run: scripts/fixtures.sh
       - name: Batches report what ran
         run: scripts/batches.sh
+      - name: Per-test runs are those of a process per test
+        run: scripts/per-test-runs.sh
       - name: cover -test and gcov
         run: scripts/xs.sh
       - name: Sereal and Storable databases
