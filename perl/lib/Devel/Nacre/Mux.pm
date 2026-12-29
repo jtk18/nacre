@@ -177,11 +177,12 @@ sub _open_data {
   }
 }
 
-# Packages a test file declares (`package Foo;`, `package Foo {`).
+# Packages a test file declares (`package Foo;`, `package Foo {`,
+# `{ package Foo;`).
 sub _declared {
   my ($src) = @_;
   my %seen;
-  grep { !$seen{$_}++ && $_ ne "main" } $src =~ /^\s*package\s+([A-Za-z_][\w:]*)/mg;
+  grep { !$seen{$_}++ && $_ ne "main" } $src =~ /^\s*(?:(?:BEGIN\s*)?\{\s*)?package\s+([A-Za-z_][\w:]*)/mg;
 }
 
 sub _stash_exists {
@@ -227,6 +228,23 @@ sub _has_subs {
     return 1 if ref \$g eq "GLOB" ? defined *{$g}{CODE} : 1;  # stub/constant
   }
   0
+}
+
+# Does the test declare a package that a module which an earlier test loaded
+# has filled? On its own it would start with an empty one. (Two of Moose's
+# tests have a BinaryTree each, one of them in a module. With both, creating
+# a node never ended.) Not if it loads the module itself, to change it.
+my %Had_subs;    # packages that were there before the first test
+sub _clash {
+  my ($file) = @_;
+  my $src = _source($file);
+  for my $pkg (_declared($src)) {
+    next if $Had_subs{$pkg} || !_has_subs($pkg);
+    (my $pm = "$pkg.pm") =~ s{::}{/}g;
+    next if $src =~ /\b(?:use|require|use_ok|require_ok)\b[\s("']*(?:\Q$pkg\E(?![\w:])|[^;\n]*\Q$pm\E)/;
+    return "$file declares $pkg, which " . ($INC{$pm} ? "is loaded from $INC{$pm}" : "a module has defined");
+  }
+  undef
 }
 
 # Whether a package that came into being during a test belongs to the
@@ -368,11 +386,15 @@ sub _others_code {
   undef
 }
 
-# Handlers in %SIG that weren't there before the test, from another file.
+# Handlers in %SIG that weren't there before the test, from another file. Not
+# those for signals that only come from outside, to stop the run: a test
+# library cleans up on Ctrl-C (DBIx::Class's DBICTest), and the tests after
+# do as well without that.
 sub _others_handler {
   my ($test, $before) = @_;
   require B;
   for my $k (sort keys %SIG) {
+    next if $k =~ /\A(?:HUP|INT|QUIT)\z/;
     my $h = $SIG{$k};
     next if !ref $h || ref $h ne "CODE" || ref $before->{$k} && $h == $before->{$k};
     my $f = B::svref_2object($h)->FILE;
@@ -388,7 +410,9 @@ sub _others_handler {
 # --per-test-runs' require) are not the test's.
 # Overrides that only pass through to the builtin, as Contextual::Return's
 # caller does when there was none before it: key in %INC => [ names ].
-my %Passes_through = ("Contextual/Return.pm" => ["caller"]);
+# Test::Exception loads Sub::Uplevel, whose caller does more only while
+# uplevel() runs. Hook::LexWrap's leaves out the frames of its own wrappers.
+my %Passes_through = map { $_ => ["caller"] } qw(Contextual/Return.pm Sub/Uplevel.pm Hook/LexWrap.pm);
 sub _others_global {
   my ($before) = @_;
   require B;
@@ -661,6 +685,31 @@ sub _reset_frameworks {
     # servers, connections and timers a test left on the shared loop
     eval { Mojo::IOLoop->reset; 1 };
   }
+  if ($INC{"Dancer2.pm"} && ref $Dancer2::runner) {
+    # Dancer2 keeps the apps of the process by name, and gives the next
+    # `package App; use Dancer2;` the first one's. Those of modules stay.
+    my %gone = map { $_ => 1 } "main", @gone;
+    my @apps = grep { !$gone{ $_->name } } @{ $Dancer2::runner->apps };
+    if (@apps) {
+      @{ $Dancer2::runner->apps } = @apps;
+      delete @{ $Dancer2::runner->postponed_hooks }{ keys %gone };
+    } else {
+      undef $Dancer2::runner;
+    }
+  }
+  if (defined &Moose::Util::TypeConstraints::get_type_constraint_registry) {
+    # Moose keeps the types of the process by name: those that the test
+    # declared, and those that Moose made for its classes
+    my %gone = map { $_ => 1 } "main", @gone;
+    my $reg = Moose::Util::TypeConstraints::get_type_constraint_registry();
+    my $all = eval { $reg->type_constraints } || {};
+    for my $name (keys %$all) {
+      my $from = eval { $all->{$name}->_package_defined_in } // "";
+      delete $all->{$name} if $gone{$name} || $gone{$from};
+    }
+  }
+  # a test that has `use Moose` or `use Moose::Role` in main
+  Class::MOP::remove_metaclass_by_name("main") if defined &Class::MOP::remove_metaclass_by_name;
   if ($INC{"Type/Registry.pm"} && defined &Type::Registry::for_class) {
     # Type::Tiny keeps one type registry per package in a file lexical:
     # types a test declares in main would clash with the next test's
@@ -878,19 +927,31 @@ sub main {
     CORE::exit(143);
   };
 
+  $Had_subs{$_} = 1 for grep _has_subs($_), _all_packages();
+  my $exit = 0;
   for my $i (0 .. $#files) {
+    if ($i && defined(my $why = _clash($files[$i]))) {
+      $why =~ s/\s+/ /g;
+      printf { $saved{out} } "# nacre-mux %s last %d %s\n", $Token, $i - 1, $why;
+      _finish();
+      CORE::exit($exit & 255);
+    }
     print { $saved{out} } "# nacre-mux $Token begin $i\n";
-    my ($exit, $secs, @env) = _run_one($i, $files[$i], \%saved);
+    ($exit, my ($secs, @env)) = _run_one($i, $files[$i], \%saved);
     defined $_->[1] ? $ENV{ $_->[0] } = $_->[1] : delete $ENV{ $_->[0] } for @env;
     printf { $saved{out} } "# nacre-mux %s end %d %d %.6f\n", $Token, $i, $exit, $secs;
   }
+  _finish();
+  $? = 0;
+}
+
+sub _finish {
   _put_libraries_back();
   # the last test's state must not trigger Test::Builder's end-of-run checks
   if ($INC{"Test/Builder.pm"}) {
     _reset_test_state();
     Test::Builder->new->no_ending(1);
   }
-  $? = 0;
 }
 
 1

@@ -12,7 +12,7 @@
 //! always get a process of their own; `--serial` ones also run only when
 //! nothing else is running, after everything else.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
@@ -674,6 +674,26 @@ fn export_switches(cmd: &mut Command, own: &[String], cover: Option<&Coverage>) 
     dirs.iter().map(|d| d[2..].to_string()).collect()
 }
 
+/// `perl` by its full path, as `prove` starts it. Started by a bare name, a
+/// perl without /proc (on macOS, say) has just that in $^X, and a test that
+/// makes a path of it (`File::Spec->rel2abs($^X)`) finds no perl there.
+pub fn find_perl(perl: &str, path: Option<&OsStr>) -> OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |p: &PathBuf| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if perl.contains('/') {
+        return perl.into();
+    }
+    std::env::split_paths(path.unwrap_or_default())
+        .map(|dir| dir.join(perl))
+        .find(runs)
+        // one in a relative directory would be another file from opts.dir
+        .filter(|p| p.is_absolute())
+        .map_or_else(|| perl.into(), PathBuf::into_os_string)
+}
+
 /// Before anything is deleted or run: is there a perl, and has it got what
 /// collecting coverage takes? If not, one message is better than the same one
 /// from every test. `tip` is added when something isn't installed.
@@ -1036,6 +1056,7 @@ fn split_mux_output(
     let terminated = format!("# nacre-mux {token} terminated");
     let mut last_at: Option<usize> = None;
     let mut was_terminated = false;
+    let mut other_exit = false;
     let begin = format!("# nacre-mux {token} begin ");
     let end = format!("# nacre-mux {token} end ");
     let mut results: Vec<TestResult> = job
@@ -1047,6 +1068,7 @@ fn split_mux_output(
     let mut seen_begin = vec![false; results.len()];
     let mut current: Option<usize> = None;
     let mut preamble = String::new();
+    let mut at_end = String::new(); // what the process printed after its last test
     for line in stdout.split_inclusive('\n') {
         let l = line.trim_end_matches(['\n', '\r']);
         if let Some(rest) = l.strip_prefix(&begin) {
@@ -1073,13 +1095,18 @@ fn split_mux_output(
                 seen_end[i] = true;
             }
             current = None;
+            at_end.clear();
             continue;
         }
         if let Some(rest) = l.strip_prefix(&last) {
             // what comes now is still its output
             let (i, why) = rest.split_once(' ').unwrap_or((rest, ""));
             last_at = i.parse().ok().filter(|&i: &usize| i < results.len());
+            at_end.clear();
             if let Some(i) = last_at {
+                // it had ended already: the next one can't run in this process
+                let ended = seen_end[i].then_some(results[i].exit).flatten();
+                other_exit = ended.is_some() && ended != f.exit;
                 results[i].exit = f.exit;
                 results[i].signal = f.signal;
                 seen_end[i] = true;
@@ -1090,6 +1117,7 @@ fn split_mux_output(
             continue;
         }
         was_terminated |= l == terminated;
+        at_end.push_str(line);
         match current {
             Some(i) => results[i].output.push_str(line),
             None => preamble.push_str(line),
@@ -1126,14 +1154,27 @@ fn split_mux_output(
         }
     }
     // An END block of some module made the process fail when all its tests had
-    // ended. On its own that would have failed one of them; no telling which.
-    if last_at.is_none() && seen_end.iter().all(|e| *e) && f.exit != Some(0) {
-        for r in &mut results {
-            r.exit = f.exit;
+    // ended, or ran a test of its own that failed (DBIx::Class's test library
+    // looks for leaks there). On its own that would have failed one of them;
+    // no telling which.
+    let ended = match last_at {
+        Some(i) => &mut results[..=i],
+        None if seen_end.iter().all(|e| *e) => &mut results[..],
+        None => &mut [],
+    };
+    let mut tap = TestResult::new(PathBuf::new(), job.id);
+    parse_tap(&at_end, &mut tap);
+    let failed = if last_at.is_none() && f.exit != Some(0) || other_exit {
+        Some(f.ending())
+    } else {
+        (tap.failed > 0).then(|| "failed a test".to_string())
+    };
+    if let Some(how) = failed {
+        for r in ended {
+            r.exit = f.exit.map(|e| if e == 0 { 1 } else { e });
             r.signal = f.signal;
             r.output.push_str(&format!(
-                "\n# nacre: the batch process {} after all its tests\n",
-                f.ending()
+                "\n# nacre: the batch process {how} after all its tests\n"
             ));
         }
     }
@@ -1515,6 +1556,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn perl_by_its_full_path() {
+        let path = |p: &str| find_perl("sh", Some(OsStr::new(p)));
+        assert_eq!(path("/nonexistent:/bin:/usr/bin"), "/bin/sh");
+        assert_eq!(path("/nonexistent"), "sh");
+        assert_eq!(find_perl("sh", None), "sh");
+        assert_eq!(find_perl("./sh", Some(OsStr::new("/bin"))), "./sh");
+    }
+
+    #[test]
     fn tap_counts() {
         let mut r = TestResult::new("x.t".into(), 0);
         r.exit = Some(0);
@@ -1732,5 +1782,47 @@ mod tests {
         assert_eq!(r[2].exit, None);
         // stray output goes with the first failure
         assert!(r[1].output.contains("loading") && r[1].output.contains("boom"));
+    }
+
+    #[test]
+    fn failures_after_all_tests() {
+        let job = Job {
+            id: 0,
+            tests: vec!["t/a.t".into(), "t/b.t".into(), "t/c.t".into()],
+            serial: false,
+        };
+        let one = |i: usize, exit| {
+            format!("# nacre-mux T begin {i}\n1..1\nok 1\n# nacre-mux T end {i} {exit} 0.1\n")
+        };
+        let run = |end: &str, exit| {
+            let f = Finished {
+                exit: Some(exit),
+                signal: None,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                timed_out: false,
+                usage: Usage::default(),
+                wall: Duration::ZERO,
+            };
+            let (r, _) = split_mux_output(&job, "T", end, &f, Duration::from_secs(1));
+            r.iter().map(|r| r.ok()).collect::<Vec<_>>()
+        };
+        let all = one(0, 0) + &one(1, 0) + &one(2, 0);
+        assert_eq!(run(&all, 0), [true; 3]);
+        assert_eq!(
+            run(&(all.clone() + "ok 1\nnot ok 2 # TODO x\n"), 0),
+            [true; 3]
+        );
+        // no telling whose it is
+        assert_eq!(run(&(all.clone() + "not ok 1 - leaks\n"), 0), [false; 3]);
+        assert_eq!(run(&all, 7), [false; 3]);
+        // the process ended before the third test, which declares a package
+        let two = one(0, 0) + &one(1, 0) + "# nacre-mux T last 1 t/c.t declares X\n";
+        assert_eq!(run(&two, 0), [true, true, false]);
+        assert_eq!(run(&(two.clone() + "not ok 1 - leaks\n"), 0), [false; 3]);
+        assert_eq!(run(&two, 7), [false; 3]);
+        // the test before it had failed, and its exit code is the process's
+        let two = one(0, 0) + &one(1, 3) + "# nacre-mux T last 1 t/c.t declares X\n";
+        assert_eq!(run(&two, 3), [true, false, false]);
     }
 }

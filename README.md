@@ -106,10 +106,12 @@ write with (Cpanel::JSON::XS and JSON::XS):
 - **The same databases** from `-write`, compared as decoded data.
 - **Both directions of merging:** nacre reports a database `cover` merged
   identically, and `cover` reports a database nacre merged identically.
-- **16 CPAN distributions:** Class-Tiny, Exporter-Tiny, Getopt-Long,
-  HTTP-Tiny, JSON-PP, Mojolicious, Moo, Path-Tiny,
-  Perl-Critic-Policy-PreferredModules, PPI, Role-Tiny, Sub-Quote,
-  Template-Toolkit (with its XS stash), Text-CSV, Try-Tiny and Type-Tiny.
+- **21 CPAN distributions:** Class-Tiny, Dancer2, DBIx-Class,
+  Excel-Writer-XLSX, Exporter-Tiny, Getopt-Long, HTTP-Tiny, JSON-PP,
+  Mojolicious, Moo, Moose, Path-Tiny, Perl-Critic-Policy-PreferredModules,
+  PPI, Role-Tiny, Sub-Quote, Template-Toolkit (with its XS stash),
+  Test-Simple, Text-CSV, Try-Tiny and Type-Tiny
+  ([versions, sources and results](docs/TESTED-SUITES.md)).
 - **19 scenarios on a deliberately convoluted fixture distribution:**
   - **Code:** string evals with `#line`, generated subs, AUTOLOAD/DESTROY/goto,
     fork and `_exit`, signatures, source filters, overload, tie, formats,
@@ -237,6 +239,8 @@ For `cover`'s own pages, use `--report html-classic`.
 
 ## Documentation
 
+- [docs/TESTED-SUITES.md](docs/TESTED-SUITES.md): the CPAN suites nacre has
+  been run on, with versions, sources and results.
 - [docs/LARGE-SUITES.md](docs/LARGE-SUITES.md): batching, tests that
   interfere with each other, isolation lists, plugging in your own
   multiplexer, and the comparison run.

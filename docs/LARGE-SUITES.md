@@ -110,7 +110,8 @@ Between tests the multiplexer puts back what it can:
   `__END__` provided;
 * process-wide state of some frameworks is reset: for Mojolicious,
   Test::Mojo's default app, the shared Mojo::IOLoop and the `__DATA__`
-  template cache; for Type::Tiny, the type registry of `main`; for
+  template cache; for Type::Tiny, the type registry of `main`; for Moose,
+  the types and the classes of the test; for Dancer2, its apps; for
   Template::Test, its plan and held-back results (printed at the end of
   the test, as its END block would at the end of a process);
 * File::Spec is loaded before the first test, as Devel::Cover does, so a
@@ -149,10 +150,13 @@ in a new one:
   again. Carp::Always is turned off after each test that turned it on.
   It is the same if a test library of yours does the `use` for the tests,
   unless it uses both modules, or the tests load it by its path
-  (`require "./bin/tool"`): then the process does end;
+  (`require "./bin/tool"`): then the process does end. A handler for
+  Ctrl-C (`INT`, `HUP` or `QUIT`) is just dropped;
 * code from another file that would have to go with what the test added: a
   script it loaded with `require "./bin/tool.pl"`, or a module whose package
-  it reopened to replace a sub.
+  it reopened to replace a sub;
+* a module whose package the next test declares for itself, without loading
+  the module.
 
 A suite in which every test does that gets a process per test, and no gain
 from `--batch`. nacre says how many tests ended their process; `-v` lists
@@ -161,7 +165,8 @@ Mojolicious's 109, 1 of PPI's 71, and none of Moo's.
 
 When a test kills its process (`exec`, a crash, an unhandled `alarm`), the
 tests that had finished in it are run again too, as their coverage is gone.
-When a process fails after all its tests (a module's END block sets `$?`),
+When a process fails after all its tests (a module's END block sets `$?`, or
+runs a test that fails, as DBIx::Class's test library does to find leaks),
 all of them are run again on their own, to find out whose fault it was.
 
 It cannot undo these:

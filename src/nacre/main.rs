@@ -794,7 +794,7 @@ pub fn test_options(run: &RunArgs, tests: Vec<PathBuf>, lib: &PerlLib) -> Result
     Ok(TestOptions {
         tests,
         jobs: run.jobs,
-        perl: run.perl.clone().into(),
+        perl: test_runner::find_perl(&run.perl, std::env::var_os("PATH").as_deref()),
         switches,
         cover_db: None,
         cover_options: run.cover_options.iter().map(|s| s.to_string()).collect(),

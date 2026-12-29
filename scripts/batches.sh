@@ -375,6 +375,66 @@ if perl -MContextual::Return -e1 2>/dev/null; then
   for t in b c d; do echo "use Test::More tests => 1; ok 1;" >"t/$t.t"; done
   "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (Contextual::Return at the top level of a test)"; exit 1; }
 fi
+# So does that of Sub::Uplevel, which Test::Exception loads.
+if perl -MTest::Exception -e1 2>/dev/null; then
+  mkdir -p "$WORK/uplevel/t"
+  cd "$WORK/uplevel"
+  for t in a b c d; do
+    echo "use Test::More tests => 1; use Test::Exception; dies_ok { die 1 } 'dies';" >"t/$t.t"
+  done
+  "$NACRE" test -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 || { cat out; echo "batches: FAILED (Test::Exception)"; exit 1; }
+  ! grep "ended their batch's process early" out || { cat out; echo "batches: FAILED (Test::Exception ended the batch)"; exit 1; }
+fi
+# A test may declare a package that an earlier one loaded as a module: it
+# gets a process in which nobody has. And a test library's $SIG{INT} doesn't
+# end the batch. The failure of the test before a clash still counts.
+mkdir -p "$WORK/clash/t" "$WORK/clash/lib"
+cd "$WORK/clash"
+echo 'package Tree; $SIG{INT} = sub { exit 1 }; sub new { bless { from => "module" }, shift } sub old { 1 } 1;' >lib/Tree.pm
+echo 'use Test::More tests => 1; use Tree; is(Tree->new->{from}, "module");' >t/a.t
+echo '{ package Tree; sub new { bless { from => "test" }, shift } } use Test::More tests => 2; is(Tree->new->{from}, "test"); ok !Tree->can("old");' >t/b.t
+cp t/a.t t/c.t
+cp t/a.t t/d.t
+"$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
+  { cat out; echo "batches: FAILED (a test's package was a module's of an earlier test)"; exit 1; }
+grep -q "declares Tree, which is loaded from .*lib/Tree.pm" out || { cat out; echo "batches: FAILED (the clash check shared no process)"; exit 1; }
+! grep -q "SIG{INT}" out || { cat out; echo "batches: FAILED (\$SIG{INT} ended the batch)"; exit 1; }
+echo 'use Test::More tests => 1; use Tree; ok 0;' >t/a.t
+if "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || ! grep -q "4 test files, 1 failed" out; then
+  cat out; echo "batches: FAILED (a test that failed before a clash passed)"; exit 1
+fi
+# A test library may have a test of its own in an END block, which runs after
+# all the tests of the batch (DBIx::Class's looks for leaks). It fails for one
+# of them, and only that one fails when they are run again on their own.
+mkdir -p "$WORK/end/t" "$WORK/end/lib"
+cd "$WORK/end"
+echo 'package Leaks; use Test::More; our $n = 0; END { ok 0, "no leaks" if $n } 1;' >lib/Leaks.pm
+echo 'use Test::More tests => 1; use Leaks; ok 1; $Leaks::n++;' >t/a.t
+for t in b c d; do echo 'use Test::More tests => 1; use Leaks; ok 1;' >"t/$t.t"; done
+if "$NACRE" test -l -j1 --no-cover --batch 8 t >out 2>&1 || ! grep -q "4 test files, 1 failed" out || ! grep -q "failed: t/a.t" out; then
+  cat out; echo "batches: FAILED (a test in a module's END block failed, unnoticed)"; exit 1
+fi
+# What a test tells Moose or Dancer2 about its own classes and apps, the
+# next test doesn't see
+if perl -MMoose -e1 2>/dev/null; then
+  mkdir -p "$WORK/moose/t"
+  cd "$WORK/moose"
+  echo "package Foo; use Moose; package main; use Test::More tests => 1; use Moose; use Moose::Util::TypeConstraints; subtype 'Even', as 'Int', where { !(\$_ % 2) }; ok find_type_constraint('Even')->check(2);" >t/a.t
+  echo "use Test::More tests => 3; use Moose::Role; use Moose::Util::TypeConstraints; ok !find_type_constraint(\$_), \$_ for qw(Even Foo); ok find_type_constraint('Int');" >t/b.t
+  cp t/a.t t/c.t
+  cp t/b.t t/d.t
+  "$NACRE" test -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (Moose's types and classes of an earlier test)"; exit 1; }
+  grep -q "; 2 processes" out || { cat out; echo "batches: FAILED (the Moose check did not share a process)"; exit 1; }
+fi
+if perl -MDancer2 -MPlack::Test -e1 2>/dev/null; then
+  mkdir -p "$WORK/dancer/t"
+  cd "$WORK/dancer"
+  for t in a b c d; do
+    echo "package App; use Dancer2; set logger => 'null'; get '/' => sub { '$t' }; package main; use Test::More tests => 1; use Plack::Test; use HTTP::Request::Common; is(Plack::Test->create(App->to_app)->request(GET '/')->content, '$t');" >"t/$t.t"
+  done
+  "$NACRE" test -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (Dancer2's app of an earlier test)"; exit 1; }
+  grep -q "; 2 processes" out || { cat out; echo "batches: FAILED (the Dancer2 check did not share a process)"; exit 1; }
+fi
 # A sub that one process mocked and another did not is still one sub. Where
 # Test::MockModule put g back, perl marks the glob imported, and Pod::Coverage
 # leaves g out; where Q is loaded, B::Deparse writes the call to Q::k as &Q::k.
