@@ -27,7 +27,9 @@ package Devel::Nacre::PerTest;
 #     gets that file, what it loads, and what their loading ran, as if it
 #     had loaded them itself. Moo's and Role::Tiny's loaders return before
 #     they require a module that is loaded, and Module::Runtime's calls
-#     CORE::require, so those three are wrapped to tell it too.
+#     CORE::require, so those three are wrapped to tell it too. A test
+#     library that Mux takes out of %INC between tests, so that its hook
+#     turns Test::NoWarnings on again, counts as loaded too.
 #   * Each run has `loaded`: the files of the suite (those Devel::Cover
 #     would cover) that its test loaded, by the same reckoning, less the
 #     test itself. A process of one test writes it too, from %INC once its
@@ -285,6 +287,10 @@ sub _require {
   return CORE::require($file) unless _is_file($file);
   _note($file);
   return CORE::require($file) if exists $INC{$file};
+  # a test library that Mux took out of %INC, for its hook to turn on
+  # Test::NoWarnings again: perl loads nothing, as if it were in %INC
+  return CORE::require($file) if $Loaded{$file} && Devel::Nacre::Mux->can("_library_hook_answers")
+    && Devel::Nacre::Mux::_library_hook_answers($file);
   # Only what loading a covered file runs is worth counting; the rest only
   # says what it loads.
   return _load($file) unless _covered($file);

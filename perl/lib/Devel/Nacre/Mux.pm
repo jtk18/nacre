@@ -520,6 +520,13 @@ sub _hook_first {
   @INC = ($Library_hook, grep { !ref || $_ != $Library_hook } @INC);
 }
 
+# Will the hook answer when a test requires this file, rather than perl load
+# it again? Devel::Nacre::PerTest asks: what the first load ran still counts.
+sub _library_hook_answers {
+  my ($k) = @_;
+  $Library{$k} && !$INC{$k} && ref $INC[0] && $INC[0] == $Library_hook
+}
+
 # Not over an entry that a test made: a require that failed leaves undef,
 # which perl will not let anything replace.
 sub _put_libraries_back {

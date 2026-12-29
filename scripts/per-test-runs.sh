@@ -129,6 +129,21 @@ EOF
   printf 'use Test::More tests => 1;\nuse R::One;\nis R::One->new->greet, "hi One";\n' >t/r1.t
   printf 'use Test::More tests => 1;\nuse R::Two;\nis R::Two->new->greet, "hi Two";\n' >t/r2.t
 fi
+if perl -e 'require Test::NoWarnings' 2>/dev/null; then
+  # a test library with Test::NoWarnings in it: the batch takes it out of
+  # %INC, and a hook answers when the next test loads it
+  cat >lib/MyTest.pm <<'EOF'
+package MyTest;
+use Test::More;
+use Test::NoWarnings;
+our $Ready = 1;
+sub ready { $Ready }
+1;
+EOF
+  for t in n1 n2 n3; do
+    printf 'use Test::More tests => 2;\nuse MyTest;\nok MyTest::ready();\n' >"t/$t.t"
+  done
+fi
 # replaced by hand for good, last, as no test after it could pass: a batch
 # must still count what ran in the sub before
 cat >t/z.t <<'EOF'
