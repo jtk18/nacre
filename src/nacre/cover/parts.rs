@@ -887,6 +887,71 @@ mod tests {
         assert_eq!(one, two);
     }
 
+    /// A part's database: the structure of a.pm, and one run directory
+    /// with these runs (id, test, files loaded, statement counts).
+    fn part(dir: &Path, st: &Value, runs: &[(&str, &str, &[&str], &[i64])]) {
+        fs::create_dir_all(dir.join("structure")).unwrap();
+        write_json(&dir.join("structure").join("D"), st).unwrap();
+        let runs: Map<String, Value> = runs
+            .iter()
+            .map(|(id, test, loaded, counts)| {
+                let run = json!({"run": test, "loaded": loaded, "digests": {"a.pm": "D"},
+                                 "count": {"a.pm": {"statement": counts}}});
+                (id.to_string(), run)
+            })
+            .collect();
+        let to = dir.join("runs").join(dir.file_name().unwrap());
+        fs::create_dir_all(&to).unwrap();
+        write_json(&to.join(DB_FILE), &json!({ "runs": runs })).unwrap();
+    }
+
+    #[test]
+    fn a_fold_keeps_each_run_of_a_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, dir) = (tmp.path().join("db"), tmp.path().join("parts"));
+        // a batch of two tests, with --per-test-runs, and a process that
+        // did not have sub a
+        let both = structure(&[(1, "a", &[1]), (9, "c", &[9])]);
+        part(
+            &dir.join("p1"),
+            &both,
+            &[
+                ("1.1.1", "t/a.t", &["lib/a.pm", "lib/b.pm"], &[1, 0]),
+                ("1.1.2", "t/b.t", &[], &[0, 2]),
+            ],
+        );
+        let some = structure(&[(9, "c", &[9])]);
+        part(
+            &dir.join("p2"),
+            &some,
+            &[("2.2.2", "t/c.t", &["lib/a.pm"], &[5])],
+        );
+        assert_eq!(fold(&db, &dir).unwrap(), Vec::<String>::new());
+
+        let mut runs = BTreeMap::new();
+        for d in entries(&db.join("runs")).unwrap() {
+            let v = read_json(&d.join(DB_FILE)).unwrap();
+            for (id, run) in v["runs"].as_object().unwrap() {
+                runs.insert(id.clone(), run.clone());
+            }
+        }
+        let names: Vec<&str> = runs.values().map(|r| r["run"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["t/a.t", "t/b.t", "t/c.t"],
+            "every run, each its own"
+        );
+        assert_eq!(runs["1.1.1"]["loaded"], json!(["lib/a.pm", "lib/b.pm"]));
+        assert_eq!(runs["1.1.2"]["loaded"], json!([]));
+        assert_eq!(runs["1.1.1"]["count"]["a.pm"]["statement"], json!([1, 0]));
+        assert_eq!(runs["1.1.2"]["count"]["a.pm"]["statement"], json!([0, 2]));
+        assert_eq!(
+            runs["2.2.2"]["count"]["a.pm"]["statement"],
+            json!([null, 5]),
+            "c's count goes to c"
+        );
+    }
+
     #[test]
     fn a_longer_version_of_a_sub_is_the_same_sub() {
         let short = structure(&[(1, "a", &[1]), (9, "c", &[9])]);
