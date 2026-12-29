@@ -252,6 +252,39 @@ cp t/b.t t/c.t
 cp t/b.t t/d.t
 "$NACRE" test -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (a test saw the \$? of the test before it)"; exit 1; }
 grep -q "4 test files, 0 failed; 2 processes" out || { cat out; echo "batches: FAILED (the \$? check did not share a process)"; exit 1; }
+# Test::MockFile overrides open and the rest in CORE::GLOBAL:: once, when it
+# loads. Code compiled after it calls the override, where `open $fh, ">&",
+# STDOUT` doesn't compile under strict. So a test that leaves an override
+# behind ends its batch.
+if perl -MTest::MockFile=nostrict -e1 2>/dev/null; then
+  mkdir -p "$WORK/global/t" "$WORK/global/lib"
+  cd "$WORK/global"
+  cat >lib/Dup.pm <<'EOF'
+package Dup;
+use strict;
+sub dup { open(my $fh, '>&', STDOUT) or die "dup: $!"; 1 }
+1;
+EOF
+  echo "use Test::More tests => 1; use Test::MockFile qw(nostrict); ok 1, 'mocks files';" >t/a.t
+  echo "use strict; use Test::More tests => 1; use Dup; ok Dup::dup(), 'dups STDOUT';" >t/b.t
+  echo "use Test::More tests => 1; ok 1;" >t/c.t
+  cp t/c.t t/d.t
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
+    { cat out; echo "batches: FAILED (an override in CORE::GLOBAL:: outlived its test)"; exit 1; }
+  grep -q "CORE::GLOBAL::" out || { cat out; echo "batches: FAILED (the CORE::GLOBAL:: check shared no process)"; exit 1; }
+fi
+# Contextual::Return's caller passes through to the builtin, so a test that
+# loads it doesn't end its batch.
+if perl -MContextual::Return -e1 2>/dev/null; then
+  mkdir -p "$WORK/caller/t"
+  cd "$WORK/caller"
+  echo "use Test::More tests => 1; use Contextual::Return; sub f { return SCALAR { 7 } } sub g { my \$x = f(); \$x } is g(), 7;" >t/a.t
+  for t in b c d; do
+    echo "use Test::More tests => 1; sub up { (caller(0))[3] } is up(), 'main::up';" >"t/$t.t"
+  done
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 || { cat out; echo "batches: FAILED (caller after Contextual::Return)"; exit 1; }
+  ! grep "ended their batch's process early" out || { cat out; echo "batches: FAILED (Contextual::Return ended the batch)"; exit 1; }
+fi
 # A sub that one process mocked and another did not is still one sub. Where
 # Test::MockModule put g back, perl marks the glob imported, and Pod::Coverage
 # leaves g out; where Q is loaded, B::Deparse writes the call to Q::k as &Q::k.
