@@ -239,11 +239,13 @@ EOF
     { cat out; echo "batches: FAILED (a test library with Carp::Always ended the batch)"; exit 1; }
 fi
 # A test starts with $? at 0, as it does in a new perl, whatever the test
-# before it in the batch ran. At -j1 the first two of four files share a process.
+# before it in the batch ran, and a child that it forks exits with what it
+# gave exit(). At -j1 the first two of four files share a process.
 mkdir -p "$WORK/status/t"
 cd "$WORK/status"
 cat >t/a.t <<'EOF'
-use Test::More tests => 1; system $^X, "-e", "exit 3"; is $? >> 8, 3, "a child that exits 3";
+use Test::More tests => 2; system $^X, "-e", "exit 3"; is $? >> 8, 3, "a child that exits 3";
+my $pid = fork // die "fork: $!"; exit 3 if !$pid; waitpid $pid, 0; is $? >> 8, 3, "a forked child that exits 3";
 EOF
 cat >t/b.t <<'EOF'
 use Test::More tests => 1; is $?, 0, "a test starts with \$? at 0";
