@@ -426,7 +426,7 @@ sub _test_libraries {
       my $named = qr/(?<![\w:\$\@%&])(?:\Q$name\E|\Q$k\E)(?![\w:])/;
       # only where a statement loads it: a name may be any word (T.pm), and
       # code can look in %INC for a module that it does not load
-      $named = qr/(?:^|[;{])\s*(?:use|require|load|extends|with)(?:_\w+)?\b[^;\n]*?$named|$named['"]?\s*->\s*import\b/m;
+      $named = qr/(?:^|[;{])\s*(?:use|require|load|extends|with)(?:_\w+)?\b[^;]*?$named|$named['"]?\s*->\s*import\b/m;
       for my $f (@files) {
         next if $f eq $k || $found{$f}{$module};
         my $p = $INC{$f};

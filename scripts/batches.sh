@@ -92,6 +92,14 @@ use Test::More tests => 1;
 my @sw = split ' ', $ENV{HARNESS_PERL_SWITCHES} // "";
 is `$^X @sw -Ilib -MP -e "print P::never()"`, 3;
 EOF
+# and so is one that runs `prove`, which ignores a -I in those switches
+mkdir -p nested
+echo 'use Test::More tests => 1; use P; ok 1;' >nested/a.t
+cat >t/prove.t <<'EOF'
+use Test::More tests => 1;
+my $out = `prove -l nested/a.t 2>&1`;
+is $?, 0 or diag $out;
+EOF
 summary() {
   perl -MJSON::PP -e '
     local (@ARGV, $/) = "cover_db/cover.json"; my $s = decode_json(<>)->{summary};
@@ -225,6 +233,11 @@ EOF
   cat >t/h.t <<'EOF'
 use Test::More tests => 1; warn "nobody counts this\n"; ok 1, "no test library here";
 EOF
+  # a statement can load it on its second line
+  printf 'package Wide;\nuse parent\n  "MyTest";\nsub wide { 1 }\n1;\n' >lib/Wide.pm
+  for t in i j k; do
+    echo 'use Test::More; use Wide; warn "loud\n"; ok Wide::wide(); Test::NoWarnings::had_no_warnings(); done_testing;' >"t/$t.t"
+  done
   "$NACRE" test -l -j1 --no-cover --no-retry --results alone.json t >out 2>&1 || true # some fail
   "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v --results batch.json t >out 2>&1 || true
   ! grep "ended their batch's process early" out ||

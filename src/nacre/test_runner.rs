@@ -662,11 +662,15 @@ fn export_switches(cmd: &mut Command, own: &[String], cover: Option<&Coverage>) 
             switches.extend(c.switches());
         }
     }
-    let (dirs, switches): (Vec<String>, Vec<String>) = switches
+    let (mut dirs, switches): (Vec<String>, Vec<String>) = switches
         .into_iter()
         .partition(|s| s.starts_with("-I") && blank(s));
     cmd.env("NACRE_PERL_SWITCHES", switches.join(" "));
     cmd.env("HARNESS_PERL_SWITCHES", switches.join(" "));
+    // nacre's modules in any case: `prove` ignores a -I in the variable
+    let lib = cover.and_then(|c| c.lib.as_ref());
+    dirs.extend(lib.map(|l| format!("-I{}", l.display())));
+    dirs.dedup();
     dirs.iter().map(|d| d[2..].to_string()).collect()
 }
 
@@ -1621,7 +1625,7 @@ mod tests {
         };
         let mut cmd = Command::new("true");
         let dirs = export_switches(&mut cmd, &opts.switches, Coverage::new(&opts).as_ref());
-        assert_eq!(dirs, ["/my dist/lib"]);
+        assert_eq!(dirs, ["/my dist/lib", "/tmp/nacre-lib"]);
         let env = |k: &str| {
             let (_, v) = cmd.get_envs().find(|(n, _)| *n == k).unwrap();
             v.unwrap().to_str().unwrap().to_string()
