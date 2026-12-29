@@ -731,19 +731,28 @@ sub _reset_frameworks {
     my $h = $v->{'%registries'};
     delete @$h{ "main", @gone } if ref $h eq "HASH";
   }
-  if ($INC{"Template/Test.pm"} && defined &Template::Test::ok) {
-    # Template::Test holds results back until a test declares its plan, and
-    # remembers in file lexicals that one did: the next test's results
-    # would come out before its plan. A test that never declares one relies
-    # on Template::Test's END block to print the plan and results: do now,
-    # for this test, what that block would do at the end of its process.
-    eval { Template::Test::flush(); 1 } if defined &Template::Test::flush;
-    my $v = eval { _pad_vars(\&Template::Test::ok) } || {};
-    ${ $v->{'$plan_declared'} } = 0 if ref $v->{'$plan_declared'} eq "SCALAR";
-    @{ $v->{'@results'} } = () if ref $v->{'@results'} eq "ARRAY";
-    no warnings "once";
-    ($Template::Test::EXTRA, $Template::Test::NO_FLUSH, $Template::Test::PRESERVE) = (0, 0, 0);
-  }
+}
+
+# Before a test: Template::Test holds results back until a test declares its
+# plan, and remembers in file lexicals that one did: the next test's results
+# would come out before its plan. With a true argument, when no test is left
+# for its END block to do anything for: as if there was a plan.
+sub _reset_template_test {
+  my ($done) = @_;
+  return unless $INC{"Template/Test.pm"} && defined &Template::Test::ok;
+  my $v = eval { _pad_vars(\&Template::Test::ok) } || {};
+  ${ $v->{'$plan_declared'} } = $done ? 1 : 0 if ref $v->{'$plan_declared'} eq "SCALAR";
+  @{ $v->{'@results'} } = () if ref $v->{'@results'} eq "ARRAY";
+  no warnings "once";
+  ($Template::Test::EXTRA, $Template::Test::NO_FLUSH, $Template::Test::PRESERVE) = (0, 0, 0);
+}
+
+# A test that never declares its plan relies on Template::Test's END block to
+# print the plan and results: do now, for this test, what that block would do
+# at the end of its process.
+sub _end_template_test {
+  return unless defined &Template::Test::flush;
+  eval { Template::Test::flush(); 1 };
 }
 
 # --mux-hook: a module of the suite's own with before_test/after_test
@@ -835,6 +844,7 @@ sub _run_one {
 
   FindBin::again() if $INC{"FindBin.pm"} && defined &FindBin::again;
   _reset_test_state();
+  _reset_template_test();
   _open_data($src);
   _hook(before_test => $file);
 
@@ -865,6 +875,8 @@ sub _run_one {
       }
     };
     }
+    # (before the modules that this test did not ask for are back)
+    my $template_test = $INC{"Template/Test.pm"};
     if ($$ == $Pid) {
       _tell("test_ran");
       my @names = grep !$main_before{$_}, _main_names();
@@ -874,6 +886,7 @@ sub _run_one {
       if (defined $why) {
         $why =~ s/\s+/ /g;
         print { $saved->{out} } "# nacre-mux $Token last $i $why\n";
+        _reset_template_test(1) unless $template_test;
         _tell("tests_done");
         # Devel::Cover and the END blocks do the rest
         CORE::exit($exit & 255);
@@ -882,6 +895,7 @@ sub _run_one {
     if ($$ == $Pid) {
       $exit = _run_own_end_blocks($exit & 255, $file, $path, "./$file");
       _end_no_warnings();
+      _end_template_test() if $template_test;
     }
     if ($$ != $Pid) {
       # a forked child came back out of the test file: on its own it would
@@ -981,6 +995,7 @@ sub _finish {
     _reset_test_state();
     Test::Builder->new->no_ending(1);
   }
+  _reset_template_test(1);
   _tell("tests_done");
 }
 
