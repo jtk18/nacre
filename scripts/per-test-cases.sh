@@ -200,6 +200,21 @@ t b <<<'use Test::More tests => 1; no warnings "redefine"; delete $INC{"Once.pm"
 rm -rf once
 "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db once t >out 2>&1 || fail "a module that a test deletes from %INC was not loaded again"
 
+# A mock that calls ->original captures its Test::MockModule object. Once the
+# mock is replaced, the object goes, and puts the sub back.
+if perl -MTest::MockModule -e1 2>/dev/null; then
+  rm -rf t; mkdir t
+  cat >lib/Ck.pm <<'EOF'
+package Ck;
+sub load { "real" }
+1;
+EOF
+  t a <<<'use Test::More tests => 2; use Test::MockModule; use Ck; { my $m = Test::MockModule->new("Ck"); $m->redefine(load => sub { $m->original("load")->(@_) . "!" }); require Leaf; } sub f { my $m = Test::MockModule->new("Ck"); $m->redefine(load => sub { "mock" }); Ck->load } is f(), "mock"; is(Ck->load, "real", "the sub is back");'
+  t b <<<'use Test::More tests => 1; ok 1;'
+  cp t/b.t t/c.t; cp t/b.t t/d.t
+  "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db closure t >out 2>&1 || fail "a mock that a closure held stayed in place"
+fi
+
 # All tests together have what a batch without --per-test-runs has. No
 # condition may have more outcomes, or fewer, for a test that did not run it.
 # (Every process here has several tests, so none has conditions written by a

@@ -187,7 +187,10 @@ sub _subtract {
 # Hold on to every named sub there is, so that a sub one test replaces is
 # still there for the walk, with what the tests before ran in it. With a
 # process per test, Devel::Cover's CHECK does that for the subs the test
-# loads when it compiles; in a batch the tests compile after CHECK.
+# loads when it compiles; in a batch the tests compile after CHECK. Not a
+# closure: its ops are its prototype's, and holding it would keep what it
+# closed over alive, such as the Test::MockModule object of a mock that
+# calls ->original, which then never puts the sub back.
 my (%Stash_size, %Stash_kids);
 
 sub _keep {
@@ -213,6 +216,7 @@ sub _keep {
       }
       next unless ref \$glob eq "GLOB";
       my $code = *{$glob}{CODE} or next;
+      next if B::svref_2object($code)->CvFLAGS & B::CVf_CLONED();
       $Kept{ 0 + $code } //= $code;
     }
     ($Stash_size{$pkg}, $Stash_kids{$pkg}) = ($size, \@kids);
