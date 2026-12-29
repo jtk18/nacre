@@ -6,10 +6,10 @@ package Devel::Nacre::Parts;
 #   NACRE_PARTS=DIR perl -MDevel::Cover=-db,DB [-MDevel::Nacre::Accel] \
 #     -MDevel::Nacre::Parts t/x.t
 #
-# Processes that finish at the same time and hold different subs of one file
-# (usual in batches, where a sub that a test replaces stays replaced) would
-# otherwise number its statements differently, and the last to finish decides
-# what everybody's numbers mean. nacre puts the databases together when the
+# Processes that hold different subs of one file (usual in batches, where a
+# sub that a test replaces stays replaced, and in any process of a test that
+# defines a sub at run time) would otherwise number its statements
+# differently, and the last to finish decides what everybody's numbers mean. nacre puts the databases together when the
 # tests are done (src/nacre/cover/parts.rs).
 #
 # Load it after every other add-on: it goes around their _report.

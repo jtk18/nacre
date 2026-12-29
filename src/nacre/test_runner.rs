@@ -316,7 +316,6 @@ impl TestOptions {
     pub fn parts(&self) -> bool {
         self.cover_db.is_some()
             && self.nacre_lib.is_some()
-            && (self.batch > 1 || self.runner.is_some())
     }
 }
 

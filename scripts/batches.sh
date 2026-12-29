@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Does a batch report what ran, and only that? Every test calls one sub of a
-# module and replaces some others, so the processes, which end together, all
-# know different subs of it. Devel::Cover numbers them in each process; see
+# Does a run report what ran, and only that, batched or not? Every test
+# calls one sub of a module, replaces some others and defines one of its own
+# as it runs, so the processes, which end together, all know different subs
+# of it. Devel::Cover numbers them in each process; see
 # src/nacre/cover/parts.rs.
 #
 # Then: does `nacre test` measure what `prove` and `cover` do, test files and
@@ -21,23 +22,26 @@ perl -e '
   # odd ones are never called
   print $m "sub s$_ {\n  my \$x = shift;\n", "  \$x++;\n" x ($_ % 7), "  return \$x || $_;\n}\n"
     for 1 .. 60;
+  # a sub of its own for each test, defined as it runs, on line 100 + its number
+  print $m q{sub define { my $n = shift; eval "#line @{[100 + $n]} \"lib/M.pm\"\nsub M::late$n { $n }\n1" or die $@; "M::late$n"->() }}, "\n";
   print $m "1\n"; close $m;
   for my $t (1 .. 24) {
     open my $f, ">", sprintf "t/%02d.t", $t;
     my $call = 2 * $t;
     my @gone = grep $_ % 2 || $_ > 48, map { 1 + ($t * 7 + $_ * 5) % 60 } 1 .. 6;
-    print $f "use Test::More tests => 1; use M;\n",
+    print $f "use Test::More tests => 2; use M;\n",
       "{ no warnings; ", (map "*M::s$_ = sub { 0 }; ", @gone), "}\n",
-      "ok M::s$call(1);\n";
+      "ok M::s$call(1);\n", "ok M::define($t);\n";
   }'
 for ((i = 1; i <= ${1:-5}; i++)); do
-  for how in "--batch 3" "--batch 3 --runner 'for t; do perl \$NACRE_PERL_SWITCHES \"\$t\" || exit; done'"; do
+  for how in "--batch 1" "--batch 3" "--batch 3 --runner 'for t; do perl \$NACRE_PERL_SWITCHES \"\$t\" || exit; done'"; do
     eval "$NACRE test -l -j8 $how --no-summary" >out 2>&1 || { cat out; exit 1; }
     "$NACRE" cover -report json -silent >/dev/null
     perl -MJSON::PP -e '
       # line of each sub, from the source: what must be covered on it
       my (%want, $n); open my $s, "<", "lib/M.pm";
       while (<$s>) { $n = $1 if /^sub s(\d+)/; $want{$.} = $n % 2 == 0 && $n <= 48 if /my \$x|return/ }
+      $want{ 100 + $_ } = 1 for 1 .. 24;
       my ($st) = grep { ($_->{file} // "") =~ /M\.pm$/ } map { local (@ARGV, $/) = $_; decode_json(<>) }
         grep !/lock$/, glob "cover_db/structure/*";
       my @sum;

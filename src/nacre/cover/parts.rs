@@ -9,9 +9,10 @@
 //! counts land on the wrong lines. Code that never ran is then reported as
 //! covered.
 //!
-//! That takes processes that hold different subs of the same file, which is
-//! rare with a process per test and common in batches, where a sub that one
-//! test replaces stays replaced. So batches write a database each
+//! That takes processes that hold different subs of the same file. It is
+//! common in batches, where a sub that one test replaces stays replaced, and
+//! happens with a process per test too, when a test defines a sub at run
+//! time. So each process writes a database of its own
 //! (Devel::Nacre::Parts), with a numbering of its own, and [`Parts::fold`]
 //! matches them up sub by sub.
 
