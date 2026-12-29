@@ -44,6 +44,8 @@ sub _lexical {
 sub import {
   # now: tests change %ENV. (The pattern is for taint mode.)
   my ($parts) = ($ENV{NACRE_PARTS} // "") =~ /\A(.+)\z/s or return;
+  # which of nacre's processes this is, to leave out what a test did in one
+  my ($process) = ($ENV{NACRE_PROCESS} // "") =~ /\A(\d+)\z/;
   return unless $INC{"Devel/Cover.pm"} && defined &Devel::Cover::_report;
   my $db      = _lexical('$DB',      qw( import _report ));
   my $digests = _lexical('$Digests', qw( normalised_file _report ));
@@ -54,7 +56,7 @@ sub import {
     # others may be writing under another user id (Devel::Cover's
     # -loose_perms), as far as the database itself lets them
     my $mode = (stat $shared)[2];
-    my $own  = sprintf "%s/%d.%d.%05d", $parts, time, $$, rand 2**16;
+    my $own  = sprintf "%s/%s%d.%d.%05d", $parts, defined $process ? "$process-" : "", time, $$, rand 2**16;
     mkdir $own or die "Can't mkdir $own: $!\n";
     chmod $mode & 0777, $own if defined $mode;
     $$db = $own;

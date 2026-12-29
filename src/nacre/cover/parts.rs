@@ -563,10 +563,10 @@ impl Parts {
     }
 
     /// Move the databases into the main one: see [`fold`].
-    pub fn fold(&self) -> Result<Vec<String>> {
+    pub fn fold(&self, without: &[(usize, PathBuf)]) -> Result<Vec<String>> {
         // one at a time: each reads and rewrites the structures
         let _lock = Lock::take(&self.db.join("nacre.lock"), true)?;
-        fold(&self.db, &self.dir)
+        fold(&self.db, &self.dir, without)
     }
 }
 
@@ -581,7 +581,10 @@ impl Drop for Parts {
 /// Move the databases that processes wrote under `dir` into `db`. Returns what
 /// had to be left out: a process killed while it was writing leaves half a
 /// file, and that must not cost the others' coverage.
-fn fold(db: &Path, dir: &Path) -> Result<Vec<String>> {
+///
+/// `without` are runs to leave out: a process (as Devel::Nacre::Parts puts it
+/// in the name of its database) and the test.
+fn fold(db: &Path, dir: &Path, without: &[(usize, PathBuf)]) -> Result<Vec<String>> {
     let parts = entries(dir)?;
     if parts.is_empty() {
         return Ok(Vec::new());
@@ -641,6 +644,13 @@ fn fold(db: &Path, dir: &Path) -> Result<Vec<String>> {
     }
 
     parts.par_iter().zip(&moves).try_for_each(|(part, moves)| {
+        let name = part.file_name().unwrap_or_default().to_string_lossy();
+        let process: Option<usize> = name.split_once('-').and_then(|(p, _)| p.parse().ok());
+        let unwanted = |r: &Value| {
+            without.iter().any(|(p, test)| {
+                Some(*p) == process && r["run"].as_str() == Some(&*test.to_string_lossy())
+            })
+        };
         for run in entries(&part.join("runs"))? {
             if signals::insisted() {
                 bail!("interrupted");
@@ -652,6 +662,12 @@ fn fold(db: &Path, dir: &Path) -> Result<Vec<String>> {
                     continue;
                 }
             };
+            if let Some(runs) = v.get_mut("runs").and_then(Value::as_object_mut) {
+                runs.retain(|_, r| !unwanted(r));
+                if runs.is_empty() {
+                    continue;
+                }
+            }
             for r in v
                 .get_mut("runs")
                 .and_then(Value::as_object_mut)
@@ -926,7 +942,7 @@ mod tests {
             &some,
             &[("2.2.2", "t/c.t", &["lib/a.pm"], &[5])],
         );
-        assert_eq!(fold(&db, &dir).unwrap(), Vec::<String>::new());
+        assert_eq!(fold(&db, &dir, &[]).unwrap(), Vec::<String>::new());
 
         let mut runs = BTreeMap::new();
         for d in entries(&db.join("runs")).unwrap() {
@@ -950,6 +966,28 @@ mod tests {
             json!([null, 5]),
             "c's count goes to c"
         );
+    }
+
+    /// One process of a batch wrote a run for each of its tests; one of them
+    /// was run again on its own.
+    #[test]
+    fn a_run_that_was_superseded_is_left_out() {
+        let top = tempfile::tempdir().unwrap();
+        let (db, dir) = (top.path().join("db"), top.path().join("parts"));
+        for (part, tests) in [("3-x", &["t/a.t", "t/b.t"][..]), ("4-x", &["t/b.t"])] {
+            for (i, test) in tests.iter().enumerate() {
+                let name = format!("{part}.{i}");
+                let run = dir.join(part).join("runs").join(&name);
+                fs::create_dir_all(&run).unwrap();
+                let v = json!({"runs": {&name: {"run": test, "count": {}, "digests": {}}}});
+                write_json(&run.join(DB_FILE), &v).unwrap();
+            }
+        }
+        let warnings = fold(&db, &dir, &[(3, "t/b.t".into())]).unwrap();
+        let runs: Vec<_> = entries(&db.join("runs")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let names: Vec<_> = runs.iter().map(|r| r.file_name().unwrap()).collect();
+        assert_eq!(names, ["3-x.0", "4-x.0"]);
     }
 
     #[test]

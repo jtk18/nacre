@@ -18,6 +18,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -358,6 +359,8 @@ pub struct TestResult {
     pub ended_batch: Option<String>,
     /// With `batch_failed`: its output in the batch.
     pub batch_output: String,
+    /// Which process it ran in: a number of nacre's own.
+    process: usize,
 }
 
 impl TestResult {
@@ -405,6 +408,7 @@ impl TestResult {
             not_run: false,
             ended_batch: None,
             batch_output: String::new(),
+            process: 0,
         }
     }
     pub fn ok(&self) -> bool {
@@ -945,7 +949,7 @@ impl Reader {
 /// markers), so the timeout is per test. A signal that tells nacre to stop
 /// is passed on, with SIGKILL after INTERRUPT_GRACE.
 fn run_child(mut child: Child, timeout: Option<Duration>, progress: Option<String>) -> Finished {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0)); // ms after start
     let out = Reader::new(child.stdout.take(), {
@@ -1215,10 +1219,21 @@ fn split_mux_output(
     (results, reached)
 }
 
+/// A test that was run again, and the process whose result doesn't count.
+type Superseded = (usize, PathBuf);
+
+/// What came of a job.
+struct JobRun {
+    results: Vec<TestResult>,
+    usage: Usage,
+    processes: usize,
+    superseded: Vec<Superseded>,
+}
+
 /// Run a job. A batch may take several processes: the tests after one that
-/// ended or killed its process go on in another. Returns the results, the
-/// resources used and the number of processes.
-fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, usize) {
+/// ended or killed its process go on in another.
+fn run_job(opts: &TestOptions, job: &Job) -> JobRun {
+    let mut superseded = Vec::new();
     let mut results = Vec::new();
     let mut usage = Usage::default();
     let mut processes = 0;
@@ -1249,7 +1264,7 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, usize) {
                 // is gone.
                 if i > 0 && opts.cover_db.is_some() {
                     if opts.retry_alone && !again {
-                        rs.drain(..i);
+                        superseded.extend(rs.drain(..i).map(|r| (r.process, r.test)));
                         todo.push((part.tests[..i].to_vec(), true));
                     } else if opts.retry_alone {
                         for r in &mut rs[..i] {
@@ -1267,11 +1282,30 @@ fn run_job(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, usize) {
         }
         results.extend(rs);
     }
-    (results, usage, processes)
+    JobRun {
+        results,
+        usage,
+        processes,
+        superseded,
+    }
 }
 
 /// Run a job's tests in one process.
 fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reached) {
+    static PROCESSES: AtomicUsize = AtomicUsize::new(1);
+    let process = PROCESSES.fetch_add(1, Ordering::Relaxed);
+    let (mut results, usage, reached) = run_process_as(opts, job, process);
+    for r in &mut results {
+        r.process = process;
+    }
+    (results, usage, reached)
+}
+
+fn run_process_as(
+    opts: &TestOptions,
+    job: &Job,
+    process: usize,
+) -> (Vec<TestResult>, Usage, Reached) {
     let start = Instant::now();
     let tok = token();
     let tmp = opts
@@ -1302,6 +1336,7 @@ fn run_process(opts: &TestOptions, job: &Job) -> (Vec<TestResult>, Usage, Reache
     if let Some(d) = &tmp {
         cmd.env("TMPDIR", d.path());
     }
+    cmd.env("NACRE_PROCESS", process.to_string());
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -1441,8 +1476,10 @@ pub fn run(
     let mut retry: Vec<(PathBuf, bool)> = Vec::new();
     let mut batch_outputs: std::collections::HashMap<PathBuf, String> = Default::default();
     let retrying = opts.retry_alone && opts.batch > 1;
-    let mut take = |job: &Job, batch: Vec<TestResult>, results: &mut Vec<TestResult>| {
-        for r in batch {
+    let mut superseded: Vec<Superseded> = Vec::new();
+    let mut take = |job: &Job, run: JobRun, results: &mut Vec<TestResult>| {
+        superseded.extend(run.superseded);
+        for r in run.results {
             // What a test before it left can be why a test skips itself, and
             // a skip is no failure: see what it does on its own.
             if retrying && r.skipped.is_some() && r.ok() && job.tests.first() != Some(&r.test) {
@@ -1454,6 +1491,7 @@ pub fn run(
                     retry.extend(job.tests.iter().map(|t| (t.clone(), false)));
                 } else {
                     retry.push((r.test.clone(), !r.not_run));
+                    superseded.push((r.process, r.test.clone()));
                     batch_outputs.insert(r.test.clone(), r.output);
                 }
                 continue;
@@ -1468,14 +1506,17 @@ pub fn run(
         if signals::caught().is_some() {
             break;
         }
-        let (batch, u, n) = run_job(opts, j);
-        total.add(u);
-        processes += n;
+        let run = run_job(opts, j);
+        total.add(run.usage);
+        processes += run.processes;
         if signals::caught().is_none() {
-            take(j, batch, &mut results);
+            take(j, run, &mut results);
         }
     }
     let retried = retry.len();
+    if signals::caught().is_some() {
+        superseded.clear(); // nothing took their place
+    }
     if !retry.is_empty() && signals::caught().is_none() {
         let known: std::collections::HashSet<PathBuf> = retry
             .iter()
@@ -1492,8 +1533,8 @@ pub fn run(
             })
             .collect();
         let refs: Vec<&Job> = again.iter().collect();
-        processes += run_parallel(opts, &refs, &mut total, |_, batch| {
-            for mut r in batch {
+        processes += run_parallel(opts, &refs, &mut total, |_, run| {
+            for mut r in run.results {
                 r.batch_failed = known.contains(&r.test);
                 if r.batch_failed {
                     r.batch_output = batch_outputs.remove(&r.test).unwrap_or_default();
@@ -1505,7 +1546,10 @@ pub fn run(
     }
     // after an interruption too: what did run is measured
     if let Some(parts) = parts {
-        for w in parts.fold()? {
+        if !opts.per_test {
+            superseded.clear(); // their coverage can't be told from the others'
+        }
+        for w in parts.fold(&superseded)? {
             eprintln!("nacre: {w}");
         }
     }
@@ -1530,7 +1574,7 @@ fn run_parallel(
     opts: &TestOptions,
     jobs: &[&Job],
     total: &mut Usage,
-    mut done: impl FnMut(&Job, Vec<TestResult>),
+    mut done: impl FnMut(&Job, JobRun),
 ) -> usize {
     let mut processes = 0;
     let (tx_job, rx_job) = unbounded::<&Job>();
@@ -1538,7 +1582,7 @@ fn run_parallel(
         tx_job.send(j).unwrap();
     }
     drop(tx_job);
-    let (tx, rx) = unbounded::<(&Job, Vec<TestResult>, Usage, usize)>();
+    let (tx, rx) = unbounded::<(&Job, JobRun)>();
     thread::scope(|s| {
         for _ in 0..opts.jobs.max(1).min(jobs.len().max(1)) {
             let rx_job = rx_job.clone();
@@ -1548,20 +1592,19 @@ fn run_parallel(
                     if signals::caught().is_some() {
                         break;
                     }
-                    let (rs, u, n) = run_job(opts, j);
-                    if tx.send((j, rs, u, n)).is_err() {
+                    if tx.send((j, run_job(opts, j))).is_err() {
                         break;
                     }
                 }
             });
         }
         drop(tx);
-        for (j, rs, u, n) in rx.iter() {
-            total.add(u);
-            processes += n;
+        for (j, run) in rx.iter() {
+            total.add(run.usage);
+            processes += run.processes;
             // tests that were stopped have no result
             if signals::caught().is_none() {
-                done(j, rs);
+                done(j, run);
             }
         }
     });
