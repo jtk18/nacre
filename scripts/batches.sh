@@ -307,6 +307,17 @@ cat >t/a.t <<'EOF'
 use Test::More tests => 2; system $^X, "-e", "exit 3"; is $? >> 8, 3, "a child that exits 3";
 my $pid = fork // die "fork: $!"; exit 3 if !$pid; waitpid $pid, 0; is $? >> 8, 3, "a forked child that exits 3";
 EOF
+cat >>t/a.t <<'EOF'
+my $me = $$;
+END {
+  if ($$ == $me) {
+    my $kid = fork // die "fork: $!";
+    exit 3 if !$kid;
+    waitpid $kid, 0;
+    $? = $? >> 8 == 3 ? 0 : 1;    # the test's own exit code
+  }
+}
+EOF
 cat >t/b.t <<'EOF'
 use Test::More tests => 1; is $?, 0, "a test starts with \$? at 0";
 EOF
@@ -318,23 +329,31 @@ grep -q "4 test files, 0 failed; 2 processes" out || { cat out; echo "batches: F
 # loads. Code compiled after it calls the override, where `open $fh, ">&",
 # STDOUT` doesn't compile under strict. So a test that leaves an override
 # behind ends its batch.
-if perl -MTest::MockFile=nostrict -e1 2>/dev/null; then
-  mkdir -p "$WORK/global/t" "$WORK/global/lib"
-  cd "$WORK/global"
-  cat >lib/Dup.pm <<'EOF'
+# MockOpen does what Test::MockFile does, which may not be installed.
+mkdir -p "$WORK/global/t" "$WORK/global/lib"
+cd "$WORK/global"
+cat >lib/MockOpen.pm <<'EOF'
+package MockOpen;
+use strict;
+BEGIN {
+  no warnings "once";
+  *CORE::GLOBAL::open = sub (*;$@) { die "mocked" };
+}
+1;
+EOF
+cat >lib/Dup.pm <<'EOF'
 package Dup;
 use strict;
 sub dup { open(my $fh, '>&', STDOUT) or die "dup: $!"; 1 }
 1;
 EOF
-  echo "use Test::More tests => 1; use Test::MockFile qw(nostrict); ok 1, 'mocks files';" >t/a.t
-  echo "use strict; use Test::More tests => 1; use Dup; ok Dup::dup(), 'dups STDOUT';" >t/b.t
-  echo "use Test::More tests => 1; ok 1;" >t/c.t
-  cp t/c.t t/d.t
-  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
-    { cat out; echo "batches: FAILED (an override in CORE::GLOBAL:: outlived its test)"; exit 1; }
-  grep -q "CORE::GLOBAL::" out || { cat out; echo "batches: FAILED (the CORE::GLOBAL:: check shared no process)"; exit 1; }
-fi
+echo "use Test::More tests => 1; use MockOpen; ok 1, 'mocks open';" >t/a.t
+echo "use strict; use Test::More tests => 1; use Dup; ok Dup::dup(), 'dups STDOUT';" >t/b.t
+echo "use Test::More tests => 1; ok 1;" >t/c.t
+cp t/c.t t/d.t
+"$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
+  { cat out; echo "batches: FAILED (an override in CORE::GLOBAL:: outlived its test)"; exit 1; }
+grep -q "CORE::GLOBAL::" out || { cat out; echo "batches: FAILED (the CORE::GLOBAL:: check shared no process)"; exit 1; }
 # Contextual::Return's caller passes through to the builtin, so a test that
 # loads it doesn't end its batch.
 if perl -MContextual::Return -e1 2>/dev/null; then

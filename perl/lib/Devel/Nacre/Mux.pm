@@ -603,7 +603,8 @@ sub _run_own_end_blocks {
   my @run  = map { $cvs[$_]->object_2svref } @idx;
   my $real = $av->object_2svref;
   splice @$real, $_, 1 for reverse @idx;
-  local $? = $exit;
+  # not local: a child that an END block forks would exit with the old value
+  $? = $exit;
   for my $cv (@run) {
     eval { $cv->(); 1 } or do {
       my $e = $@;
