@@ -173,8 +173,9 @@ EOF
   verdicts alone.json >want
   verdicts batch.json >got
   diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings or Carp::Always: not as alone)"; exit 1; }
-  # A test library that uses Test::NoWarnings does so once per process, so its
-  # tests can't share one, not even after a test that says `use` itself too.
+  # The same if a test library does the `use` for the tests: it is loaded once
+  # per process, but each of its tests must get the handler. Also if it is
+  # loaded through another one, or after `use lib`, or with the test's own `use`.
   mkdir -p "$WORK/helper/t" "$WORK/helper/lib"
   cd "$WORK/helper"
   cat >lib/MyTest.pm <<'EOF'
@@ -196,12 +197,46 @@ EOF
   cat >t/d.t <<'EOF'
 use MyTest; warn "loud\n"; ok 1, "after a quiet one"; Test::NoWarnings::had_no_warnings(); done_testing;
 EOF
-  "$NACRE" test -l -j1 --no-cover --no-retry --results alone.json t >out 2>&1 || true # two fail
-  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 --results batch.json t >out 2>&1 || true
+  cat >lib/Outer.pm <<'EOF'
+package Outer;
+use MyTest;
+sub outer { 1 }
+1;
+EOF
+  cat >t/e.t <<'EOF'
+use Test::More; use Outer; warn "loud\n"; ok Outer::outer(); Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  cat >t/f.t <<'EOF'
+use lib "lib"; use Test::More tests => 2; use Outer; ok $INC{"Outer.pm"} && $INC{"MyTest.pm"}, "both are loaded";
+EOF
+  cat >t/g.t <<'EOF'
+use lib "lib"; use MyTest; warn "loud\n"; ok 1; Test::NoWarnings::had_no_warnings(); done_testing;
+EOF
+  cat >t/h.t <<'EOF'
+use Test::More tests => 1; warn "nobody counts this\n"; ok 1, "no test library here";
+EOF
+  "$NACRE" test -l -j1 --no-cover --no-retry --results alone.json t >out 2>&1 || true # some fail
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v --results batch.json t >out 2>&1 || true
+  ! grep "ended their batch's process early" out ||
+    { cat out; echo "batches: FAILED (a test library with Test::NoWarnings ended the batch)"; exit 1; }
   verdicts alone.json >want
   verdicts batch.json >got
   grep -q "t/b.t not ok" want || { cat out; echo "batches: FAILED (the test library check checks nothing)"; exit 1; }
   diff want got || { cat out; echo "batches: FAILED (Test::NoWarnings through a test library: not as alone)"; exit 1; }
+  # Carp::Always too, from a library whose name is found in any source
+  mkdir -p "$WORK/short/t" "$WORK/short/lib"
+  cd "$WORK/short"
+  echo "package H; use Carp::Always; 1;" >lib/H.pm
+  for t in a b c d; do
+    echo "use Test::More; use H; ok ref \$SIG{__DIE__}, '$t'; done_testing(1);" >"t/$t.t"
+  done
+  for t in e f g h; do
+    echo "use Test::More tests => 1; ok !\$Carp::Verbose && !\$SIG{__DIE__}, '$t';" >"t/$t.t"
+  done
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
+    { cat out; echo "batches: FAILED (Carp::Always through a test library)"; exit 1; }
+  ! grep "ended their batch's process early" out ||
+    { cat out; echo "batches: FAILED (a test library with Carp::Always ended the batch)"; exit 1; }
 fi
 # A test starts with $? at 0, as it does in a new perl, whatever the test
 # before it in the batch ran. At -j1 the first two of four files share a process.

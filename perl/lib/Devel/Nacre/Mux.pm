@@ -27,8 +27,7 @@ package Devel::Nacre::Mux;
 #   * signal, __WARN__ and __DIE__ handlers that a module installed (as
 #     Test::Warnings does): only loading the module again would bring them
 #     and what they keep back. Not those of Test::NoWarnings and
-#     Carp::Always, which are put back (see below), unless the test got
-#     them through another module.
+#     Carp::Always, which are put back (see below).
 #
 # TOKEN comes from $NACRE_MUX_TOKEN, so test output can't fake a marker.
 # EXIT is what the test file would have exited with on its own as far as
@@ -77,6 +76,9 @@ package Devel::Nacre::Mux;
 #   * Carp::Always is turned off after each test that turned it on, so that
 #     the next one to use it turns it on again (a second import does
 #     nothing);
+#   * a module that loads one of these two for the tests (a test library) is
+#     taken out of %INC, and a hook in @INC turns them on again when the next
+#     test loads it;
 #   * File::Spec is loaded before the first test, as under Devel::Cover;
 #   * $NACRE_MUX_HOOK (nacre's --mux-hook) names a module of the suite's
 #     own whose before_test(FILE) and after_test(FILE) class methods run
@@ -381,40 +383,114 @@ sub _others_handler {
 }
 
 # Is this the file of a module whose handlers _reset_handlers takes back? Not
-# if another module loads it for the tests (a test library with `use
-# Test::NoWarnings` in it): that one is loaded once, so the next test to use
-# it would get no handler, and would pass whatever it warns about. Nor if it
-# is a version that keeps its state elsewhere.
+# if it is a version that keeps its state elsewhere, nor if a test library
+# loads both modules: which one's __WARN__ handler stays depends on the order.
 sub _taken_back {
   my ($f) = @_;
   if (($INC{"Test/NoWarnings.pm"} // "") eq $f) {
     my $v = eval { _pad_vars(\&Test::NoWarnings::clear_warnings) } || {};
-    return ref $v->{'@WARNINGS'} eq "ARRAY" && !_named_by_module("Test::NoWarnings");
+    return 0 unless ref $v->{'@WARNINGS'} eq "ARRAY";
+  } elsif (($INC{"Carp/Always.pm"} // "") eq $f) {
+    # old versions don't keep the classes it is on for
+    return 0 unless grep { !/\A__\w+__\z/ } _carp_always_on();
+  } else {
+    return 0;
   }
-  if (($INC{"Carp/Always.pm"} // "") eq $f) {
-    # old versions keep the handlers in %OLD_SIG, not the classes it is on for
-    return !grep({ $_ eq "__DIE__" } _carp_always_on()) && !_named_by_module("Carp::Always");
-  }
-  0
+  my %libs = _test_libraries();
+  !grep { keys %$_ > 1 } values %libs
 }
 
-# Does the code of a loaded file name this module? Not its own, nor a test:
-# `do` puts those in %INC too.
-my (%Named, %Tests);
-sub _named_by_module {
-  my ($module) = @_;
-  (my $own = $module) =~ s{::}{/}g;
-  for my $k (keys %INC) {
-    my $f = $INC{$k};
-    next if !defined $f || ref $f || $k =~ m{\A\Q$own\E(?:/|\.pm\z)} || $Tests{$k} || $f eq __FILE__;
-    return 1 if $Named{$module}{$f} //= do {
-      my $src = _source($f);
-      $src =~ s/^__(?:END|DATA)__\b.*//ms;
-      $src =~ s/^=[a-zA-Z].*?(?:^=cut\b[^\n]*|\z)//msg;
-      $src =~ /^[^#\n]*\b\Q$module\E\b/m ? 1 : 0;
-    };
+# Modules that load Test::NoWarnings or Carp::Always for the tests (a test
+# library with `use Test::NoWarnings` in it), or load one that does. They are
+# loaded once, so the next test to use one would get no handler, and would
+# pass whatever it warns about. Told by their source, which names the module.
+# Returns (key in %INC => { module => 1 }).
+my (%Code, %Tests);
+sub _test_libraries {
+  my %found;
+  for my $module ("Test::NoWarnings", "Carp::Always") {
+    (my $own = $module) =~ s{::}{/}g;
+    next unless $INC{"$own.pm"};
+    my @files = grep {
+      # `do` puts the tests in %INC too
+      defined $INC{$_} && !ref $INC{$_} && !$Tests{$_} && $INC{$_} ne __FILE__
+        && !m{\A(?:\Q$own\E|Test/Builder|Test/More|Test2|Devel/Nacre)(?:/|\.pm\z)}
+    } keys %INC;
+    my @names = ("$own.pm");
+    while (defined(my $k = shift @names)) {
+      (my $name = $k) =~ s{/}{::}g;
+      $name =~ s/\.pm\z//;
+      my $named = qr/(?<![\w:\$\@%&])(?:\Q$name\E|\Q$k\E)(?![\w:])/;
+      # a test library's name may be any word (T.pm): only where it is loaded
+      $named = qr/\b(?:use|require|load|extends|with)(?:_\w+)?\b[^;]*?$named|$named['"]?\s*->\s*import\b/
+        if $k ne "$own.pm";
+      for my $f (@files) {
+        next if $f eq $k || $found{$f}{$module};
+        my $code = $Code{ $INC{$f} } //= _code($INC{$f});
+        next unless $code =~ $named;
+        $found{$f}{$module} = 1;
+        push @names, $f;
+      }
+    }
   }
-  0
+  delete @found{ grep { !%{ $found{$_} } } keys %found };
+  %found
+}
+
+# A file's source without its pod, comment lines and what follows __END__.
+sub _code {
+  my $src = _source($_[0]);
+  $src =~ s/^__(?:END|DATA)__\b.*//ms;
+  $src =~ s/^=[a-zA-Z].*?(?:^=cut\b[^\n]*|\z)//msg;
+  $src =~ s/^\s*#.*//mg;
+  $src
+}
+
+# Between tests, those libraries are taken out of %INC, so that perl looks
+# for one again when the next test uses it. It asks this hook, first in @INC,
+# which turns on what loading the library would, and has perl load nothing:
+# its subs are still there. If a test gets a directory in before the hook,
+# perl does load the library again, which turns it on too.
+my %Library;    # key in %INC => [ its value, { module => 1 } ]
+my $Library_hook = sub {
+  my (undef, $k) = @_;
+  my $lib = $Library{$k};
+  return if !$lib || $INC{$k};
+  my %on = %{ $lib->[1] };
+  $_->import for sort keys %on;
+  # and those that it loads, or that load it
+  for my $l (keys %Library) {
+    $INC{$l} //= $Library{$l}[0] if !grep { !$on{$_} } keys %{ $Library{$l}[1] };
+  }
+  my $src = qq{#line 1 "@{[__FILE__]}"\n1;\n};
+  return \$src;
+};
+
+sub _hook_first {
+  @INC = ($Library_hook, grep { !ref || $_ != $Library_hook } @INC);
+}
+
+sub _put_libraries_back {
+  $INC{$_} //= $Library{$_}[0] for keys %Library;
+}
+
+my $Lib_import;
+sub _take_libraries_out {
+  _put_libraries_back();
+  my %libs = _test_libraries();
+  %Library = map { $_ => [ $INC{$_}, $libs{$_} ] } keys %libs;
+  return unless %Library;
+  delete @INC{ keys %Library };
+  return if $Lib_import;
+  # `use lib` puts its directories first
+  require lib;
+  $Lib_import = \&lib::import;
+  no warnings "redefine";
+  *lib::import = sub {
+    &$Lib_import;
+    _hook_first() if grep { ref && $_ == $Library_hook } @INC;
+    return;
+  };
 }
 
 # The classes that Carp::Always is turned on for (it and its subclasses).
@@ -623,7 +699,7 @@ sub _run_one {
   my @declared    = grep !_has_subs($_), _declared($src);
   my %main_before = map { $_ => 1 } _main_names();
   my %pkgs_before = map { $_ => 1 } _all_packages();
-  my %inc_before  = %INC;
+  my %inc_before  = (%INC, map { $_ => $Library{$_}[0] } keys %Library);
   my %env_before  = %ENV;
   my %carp_before = map { $_ => 1 } _carp_always_on();
 
@@ -633,6 +709,7 @@ sub _run_one {
   # As prove does (PERL_USE_UNSAFE_INC): '.' last. It also lets `do`
   # find "t/foo.t" under that very name.
   local @INC = (@INC, ".");
+  _hook_first() if %Library;
   local ($/, $\, $,, $", $;) = ("\n", undef, undef, " ", "\034");
   local $^W = ($shebang && $shebang =~ /\s-\w*w/) ? 1 : $^W;
   local ($@, $!, $_);
@@ -717,6 +794,7 @@ sub _run_one {
   _forget_packages(@gone);
   _reset_frameworks(@gone);
   _reset_handlers(\%carp_before);
+  _take_libraries_out();
 
   alarm 0;
   for my $k (keys %SIG) {
@@ -768,6 +846,7 @@ sub main {
     defined $_->[1] ? $ENV{ $_->[0] } = $_->[1] : delete $ENV{ $_->[0] } for @env;
     printf { $saved{out} } "# nacre-mux %s end %d %d %.6f\n", $Token, $i, $exit, $secs;
   }
+  _put_libraries_back();
   # the last test's state must not trigger Test::Builder's end-of-run checks
   if ($INC{"Test/Builder.pm"}) {
     _reset_test_state();
