@@ -408,6 +408,7 @@ sub _taken_back {
 # loads the module.
 # Returns (key in %INC => { module => 1 }).
 my (%Code, %Tests);
+my %Loads_it;    # file => { key in %INC => whether a statement of it loads that }
 sub _test_libraries {
   my %found;
   for my $module ("Test::NoWarnings", "Carp::Always") {
@@ -428,8 +429,8 @@ sub _test_libraries {
       $named = qr/(?:^|[;{])\s*(?:use|require|load|extends|with)(?:_\w+)?\b[^;\n]*?$named|$named['"]?\s*->\s*import\b/m;
       for my $f (@files) {
         next if $f eq $k || $found{$f}{$module};
-        my $code = $Code{ $INC{$f} } //= _code($INC{$f});
-        next unless $code =~ $named;
+        my $p = $INC{$f};
+        next unless $Loads_it{$p}{$k} //= ($Code{$p} //= _code($p)) =~ $named ? 1 : 0;
         $found{$f}{$module} = 1;
         push @names, $f;
       }
