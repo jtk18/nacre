@@ -227,28 +227,34 @@ sub _covered {
   Devel::Cover::use_file($path)
 }
 
-# A require that failed in here says so at the line of its caller, as it
-# would have without the override.
-sub _rethrow {
-  my ($err) = @_;
-  my ($i, $file, $line) = (0);
-  do { (undef, $file, $line) = caller $i++ } while defined $file && $file eq __FILE__;
-  $err =~ s/ at \Q${\ __FILE__}\E line \d+\.\n\z/ at $file line $line.\n/ if defined $file && !ref $err;
-  die $err;
+# The require itself, compiled as if it were where the caller is, so that an
+# error, `caller` in the file, and what Devel::Cover notes of where it was
+# loaded from are what they are without the override.
+sub _real {
+  my ($i, $pkg, $file, $line) = (0);
+  do { ($pkg, $file, $line) = caller $i++ } while defined $file && $file eq __FILE__;
+  my $code;
+  if (defined $file && $pkg =~ /\A\w+(?:::\w+)*\z/ && $file !~ /["\n]/) {
+    local ($@, $SIG{__DIE__});
+    my ($src) = qq{package $pkg;\n#line $line "$file"\nsub { CORE::require(\$_[0]) }} =~ /\A(.*)\z/s;
+    $code = eval $src;
+  }
+  $code || sub { CORE::require($_[0]) }
 }
 
 # Load a file that Devel::Cover doesn't count, noting what it loads.
 sub _load {
   my ($file) = @_;
+  my $real = _real();
   push @Loading, $file;
   my ($ok, $r, $err);
   {
     local $@;
-    $ok  = eval { $r = CORE::require($file); 1 };
+    $ok  = eval { $r = $real->($file); 1 };
     $err = $@;
   }
   pop @Loading;
-  _rethrow($err) unless $ok;
+  die $err unless $ok;
   _wrap_loader($file) if $Loaders{$file};
   $r
 }
@@ -338,7 +344,7 @@ sub _wrap_loader {
 
 sub _require {
   my ($file) = @_;
-  return CORE::require($file) unless _is_file($file);
+  return _real()->($file) unless _is_file($file);
   _note($file);
   return CORE::require($file) if exists $INC{$file};
   # a test library that Mux took out of %INC, for its hook to turn on
@@ -348,12 +354,13 @@ sub _require {
   # Only what loading a covered file runs is worth counting; the rest only
   # says what it loads.
   return _load($file) unless _covered($file);
+  my $real   = _real();
   my $before = _counts();
   push @Loading, $file;
   my ($ok, $r, $err);
   {
     local $@;
-    $ok  = eval { $r = CORE::require($file); 1 };
+    $ok  = eval { $r = $real->($file); 1 };
     $err = $@;
   }
   pop @Loading;
@@ -367,7 +374,7 @@ sub _require {
     (my $pkg = $file) =~ s{/}{::}g;
     $Loads{$file}{$_} = 1 for $pkg =~ s/\.pm\z// ? grep({ $_ ne $file } _parents($pkg)) : ();
   }
-  _rethrow($err) unless $ok;
+  die $err unless $ok;
   $r
 }
 
@@ -464,6 +471,18 @@ sub _end_test {
   push @Tests, $t;
 }
 
+# The overrides of require and exit (Mux's) change how B::Deparse writes a
+# condition.
+sub _spelling {
+  for (@_) {
+    next unless defined;
+    s{(?<![\w:>&\$])require\((['"])([A-Za-z_]\w*(?:/\w+)*)\.pm\1\)}{ (my $m = $2) =~ s!/!::!g; "require $m" }ge;
+    s/(?<![\w:>&\$])require\(('[^']*'|"[^"]*"|\$\w+|[\d.]+)\)/require $1/g;
+    s/&CORE::GLOBAL::exit\(\)/exit/g;
+    s/&CORE::GLOBAL::exit\((-?\d+|\$\w+)\)/exit $1/g;
+  }
+}
+
 # Run a test's add_*_cover: Devel::Cover's state is the test's for the call.
 sub _replay {
   my ($t, $add, @args) = @_;
@@ -554,6 +573,11 @@ sub import {
     # a branch's or a condition's counts have a shape, made in the call.
     my $some = $crit eq "statement" || $crit eq "subroutine";
     *$name = sub {
+      if (@Tests && !$some && !$Replaying) {
+        my @args = @_;
+        _spelling($crit eq "branch" ? $args[2] : @args[ 2, 3 ]);
+        @_ = @args;
+      }
       $add->(@_);
       return if $Replaying || !@Tests;
       my $key = $some && Devel::Cover::get_key($_[0]);
