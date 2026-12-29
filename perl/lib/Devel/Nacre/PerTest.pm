@@ -405,6 +405,40 @@ sub _loaded {
 my $Solo_loaded;
 END { $Solo_loaded = _loaded($0, keys %INC) unless defined $Pid }
 
+# To $ran, what loading these files ran, when that was in an earlier test.
+sub _add_loading {
+  my ($t, $ran, @files) = @_;
+  for my $f (@files) {
+    next if $t->{has}{$f}++;
+    my $l = $Loaded{$f} or next;
+    _add($ran, $l->{ran}) unless ($l->{test} // 0) == $t;
+  }
+}
+
+# Some loaders ask for nothing when a class is there. But a test that ran a
+# sub of a file had loaded it, and what comes with it.
+sub _add_unasked {
+  my %file_of = map { (Devel::Cover::normalised_file($INC{$_}) => $_) } grep { defined $INC{$_} } keys %Loaded;
+  my %by_op;
+  for my $code (values %Kept) {
+    my $cv = B::svref_2object($code);
+    my $path = $cv->FILE // next;
+    next unless Devel::Cover::use_file($path);
+    my $file = $file_of{ Devel::Cover::normalised_file($path) } // next;
+    my (undef, $start) = Devel::Cover::sub_info($cv);
+    $by_op{ Devel::Cover::get_key($start) } = $file if $start;
+  }
+  for my $t (@Tests) {
+    my $ran = $t->{coverage};
+    my %ran = map { $_ => 1 } grep { defined && !$t->{has}{$_} } @by_op{ keys %{ $ran->{statement} || {} } };
+    my @more = grep { !$t->{has}{$_} && defined $INC{$_} } _closure(keys %ran) or next;
+    _add_loading($t, $ran, @more);
+    $t->{files}{ Devel::Cover::normalised_file($INC{$_}) } = 1 for @more;
+    my %loaded = map { $_ => 1 } @{ $t->{loaded} }, @{ _loaded($t->{test}, @more) };
+    $t->{loaded} = [ sort keys %loaded ];
+  }
+}
+
 sub before_test {
   my (undef, $file) = @_;
   _end_test() if $Current;
@@ -456,11 +490,7 @@ sub _end_test {
   $t->{required}{$_} = 1 for _parents("main", @own);
   my $ran = _delta(delete $t->{before}, _counts(1));
   my @files = _closure(keys %{ delete $t->{required} });
-  # what loading the files it uses ran, when that was in an earlier test
-  for my $f (@files) {
-    my $l = $Loaded{$f} or next;
-    _add($ran, $l->{ran}) unless ($l->{test} // 0) == $t;
-  }
+  _add_loading($t, $ran, @files);
   my $inc = delete $t->{inc};
   push @files, grep { !$inc->{$_} } keys %INC;
   $t->{files}  = { map { Devel::Cover::normalised_file($_) => 1 } grep { defined } map { $INC{$_} } @files };
@@ -602,6 +632,7 @@ sub import {
       undef $Before_ends;
     }
     _end_test();
+    _add_unasked();
     _add_ends() if $Before_ends;
     my $t0 = Time::HiRes::time();
     my $runs;
@@ -616,7 +647,15 @@ sub import {
     } else {
       # a process of one test, or no batch at all
       my $loaded = $Solo_loaded // _loaded($0, keys %INC);
-      $runs = sub { my ($id, $process) = @_; +{ $id => { %$process, loaded => $loaded } } };
+      $runs = sub {
+        my ($id, $process) = @_;
+        # %INC has no file that did not compile, but some of it ran
+        my $self  = Devel::Cover::normalised_file($0);
+        my $count = $process->{count} || {};
+        my %files = map { $_ => 1 } @$loaded,
+          grep { $_ ne $self && grep { $_ } @{ $count->{$_}{statement} || [] } } keys %$count;
+        +{ $id => { %$process, loaded => [ sort keys %files ] } }
+      };
     }
     # the database that _report writes gets the runs in place of the process's
     my $new = \&Devel::Cover::DB::new;
