@@ -762,6 +762,12 @@ sub _hook {
   }
 }
 
+# To nacre's add-ons only, at points that a suite's hook does not know.
+sub _tell {
+  my ($when, @args) = @_;
+  $_->$when(@args) for grep { $_->can($when) } @Hooks;
+}
+
 sub _reset_test_state {
   if ($INC{"Test/Builder.pm"}) {
     my $tb = Test::Builder->new;
@@ -860,6 +866,7 @@ sub _run_one {
     };
     }
     if ($$ == $Pid) {
+      _tell("test_ran");
       my @names = grep !$main_before{$_}, _main_names();
       my %test  = (cwd => $cwd, map { $_ => 1 } $file, $path, "./$file");
       my $why   = _others_code(\%test, \@names, _gone(\@declared, \%pkgs_before))

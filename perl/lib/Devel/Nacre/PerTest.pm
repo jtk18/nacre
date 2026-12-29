@@ -30,6 +30,12 @@ package Devel::Nacre::PerTest;
 #     CORE::require, so those three are wrapped to tell it too. A test
 #     library that Mux takes out of %INC between tests, so that its hook
 #     turns Test::NoWarnings on again, counts as loaded too.
+#   * Loaders look in %INC first (`return 1 if $INC{$file}`), and then no
+#     require is seen. So the suite's modules that an earlier test loaded are
+#     not in %INC when a test starts, and each is put back, with what it
+#     loaded, when something asks for it. They stay in memory.
+#   * Others ask whether the class is there (Mojo::Base, Moo's `extends`). So
+#     the parents and roles of a class count as loaded for it.
 #   * Each run has `loaded`: the files of the suite (those Devel::Cover
 #     would cover) that its test loaded, by the same reckoning, less the
 #     test itself. A process of one test writes it too, from %INC once its
@@ -73,6 +79,7 @@ my %Loads;             # file => files its loading required
 my @Loading;           # the files being loaded, innermost last
 my %Kept;              # address => every named sub there has been
 my $Cvs;               # Devel::Cover's own %Cvs
+my %Hidden;            # key in %INC => its value, for what this test has not asked for
 
 # Loaders that return before they require a module that %INC has, or that
 # call CORE::require, which the override doesn't see: file => the sub, and
@@ -250,8 +257,43 @@ sub _is_file { defined $_[0] && !ref $_[0] && $_[0] =~ m{\.p[lmh]\z|/} }
 # the test, and so do the files that loading it loaded.
 sub _note {
   my ($file) = @_;
+  _show($file);
   $Loads{ $Loading[-1] }{$file} = 1 if @Loading;
   $Current->{required}{$file} = 1 if $Current;
+}
+
+# Take the suite's modules out of %INC. Only those that came by way of the
+# override, for only it can put them back.
+sub _hide {
+  for my $file (grep { defined $INC{$_} && !$Preloaded{$_} } keys %Loaded) {
+    $Hidden{$file} = delete $INC{$file};
+  }
+}
+
+# Put back files, and what loading them loaded.
+sub _show {
+  my @hidden = %Hidden ? grep { exists $Hidden{$_} } _closure(@_) : ();
+  for my $file (@hidden) {
+    my $path = delete $Hidden{$file};
+    $INC{$file} = $path unless exists $INC{$file};
+  }
+}
+
+# The files of the classes that these packages inherit from and the roles
+# (Role::Tiny's, so Moo's too) that they have.
+sub _parents {
+  my (@pkgs) = @_;
+  require mro;
+  no warnings "once";
+  my %files;
+  for my $pkg (@pkgs) {
+    my @from = grep { $_ ne $pkg } @{ mro::get_linear_isa($pkg) };
+    push @from, grep { $Role::Tiny::APPLIED_TO{$_}{$pkg} } keys %Role::Tiny::APPLIED_TO;
+    for my $file (grep { defined } map { _module_file($_) } @from) {
+      $files{$file} = 1 if $Loaded{$file};
+    }
+  }
+  keys %files
 }
 
 sub _module_file {
@@ -306,6 +348,8 @@ sub _require {
     my $ran = _delta($before, _counts());
     _subtract($ran, $Loaded{$_}{ran}) for grep { ($Loaded{$_}{by} // "") eq $file } keys %Loaded;
     $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
+    (my $pkg = $file) =~ s{/}{::}g;
+    $Loads{$file}{$_} = 1 for $pkg =~ s/\.pm\z// ? grep({ $_ ne $file } _parents($pkg)) : ();
   }
   _rethrow($err) unless $ok;
   $r
@@ -355,6 +399,13 @@ sub before_test {
     required => {},
     start    => Devel::Cover::get_elapsed() / 1e6,
   };
+  _hide();
+}
+
+# The test's file is done, and Mux will want to know what is loaded.
+sub test_ran {
+  exists $INC{$_} or $INC{$_} = $Hidden{$_} for keys %Hidden;
+  %Hidden = ();
 }
 
 sub after_test { _end_test() }
@@ -362,6 +413,8 @@ sub after_test { _end_test() }
 sub _end_test {
   my $t = $Current or return;
   undef $Current;
+  my @own = eval { Devel::Nacre::Mux::_declared(Devel::Nacre::Mux::_source($t->{test})) };
+  $t->{required}{$_} = 1 for _parents("main", @own);
   my $ran = _delta(delete $t->{before}, _counts(1));
   my @files = _closure(keys %{ delete $t->{required} });
   # what loading the files it uses ran, when that was in an earlier test
@@ -401,9 +454,11 @@ sub _runs {
   my ($time, $pid) = split /\./, $id;
   my $files = $process->{count} || {};
   for my $t (@Tests) {
-    my %run = (%$process, run => $t->{test}, start => $t->{start}, finish => $t->{finish}, loaded => $t->{loaded});
+    my $self   = Devel::Cover::normalised_file($t->{test});
+    my %loaded = map { $_ => 1 } @{ $t->{loaded} }, grep { $_ ne $self && $files->{$_} } keys %{ $t->{ran} || {} };
+    my %run = (%$process, run => $t->{test}, start => $t->{start}, finish => $t->{finish}, loaded => [ sort keys %loaded ]);
     my ($count, $vec, $own) = ({}, {}, $t->{count} || {});
-    for my $file (grep { $t->{files}{$_} || $own->{$_} } keys %$files) {
+    for my $file (grep { $t->{files}{$_} || $t->{ran}{$_} } keys %$files) {
       my ($all, $mine) = ($files->{$file}, $own->{$file} || {});
       for my $crit (keys %$all) {
         if ($crit eq "statement" || $crit eq "subroutine") {
@@ -475,6 +530,8 @@ sub import {
         next if $some
           && !exists $t->{coverage}{statement}{$key}
           && !exists $t->{coverage}{time}{$key};
+        # code that ran was loaded, whether or not that was seen
+        $t->{ran}{$Devel::Cover::File} = 1 if $some;
         _replay($t, $add, @_);
       }
       return;
