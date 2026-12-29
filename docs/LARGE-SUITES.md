@@ -171,7 +171,12 @@ It cannot undo these:
   test removes the `Str` type from Types::Standard on purpose, and seven
   tests run after it in the same process fail;
 * objects that outlive the test;
-* `eval { exit }`.
+* `eval { exit }`;
+* a file that an earlier test loaded, when a test requires it by another
+  path (`require "$FindBin::Bin/../bin/tool"` after `require "./bin/tool"`).
+  Perl takes it for a new file and compiles it again, so its subs are
+  redefined, and a file with fatal warnings dies. The retry below runs such
+  a test alone.
 
 Tests that check that something is *not* loaded fail in any shared process.
 
@@ -229,9 +234,8 @@ So totals can differ from an unbatched run: by up to two points on the CPAN
 suites tried, in either direction, and by more if tests replace many subs. When a number has to be comparable (a
 coverage gate, say), always collect it the same way.
 
-Each process of a batched run (or of a `--runner`) writes a database of its
-own, in `nacre-parts` inside the database, and nacre puts them together at
-the end. Several runs may add to one database at the same time, with
+Each test process, batched or not, writes a database of its own, in
+`nacre-parts` inside the database, and nacre puts them together at the end. Several runs may add to one database at the same time, with
 `--keep-db`. Processes that share one, as Devel::Cover has them do, number a
 file's statements differently when they know different subs of it, and the
 last one to finish decides which numbers count: code that never ran could

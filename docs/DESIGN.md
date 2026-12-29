@@ -211,9 +211,13 @@ These are reproduced unless noted, so output stays identical.
    recorded by number, and what a number means is in the file's structure,
    which every process reads, adds its own subs to and writes back, without
    a lock around the three. Two processes with different subs of a file give
-   the same numbers to different code; the last to write decides. It is rare
-   with a process per test and common in batches, so those write a database
-   per process (`Devel::Nacre::Parts`) and `cover/parts.rs` matches them up
+   the same numbers to different code; the last to write decides. That is
+   common in batches, where a sub that one test replaces stays replaced, but
+   a process per test has it too: a test that defines a sub at run time (an
+   `eval` with `#line`, or a string-eval'd constructor) has one that the
+   others lack. Even one after another, two processes that compiled such
+   subs in a different order disagree. So every process writes a database
+   of its own (`Devel::Nacre::Parts`) and `cover/parts.rs` matches them up
    sub by sub. `scripts/batches.sh` checks the result against what ran.
 19. **A process's numbers can be one off.** A statement compiled as part of a
    sub in one file but located in another (`#line`, or a `BEGIN` that loads a

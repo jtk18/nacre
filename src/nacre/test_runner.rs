@@ -314,9 +314,7 @@ impl TestOptions {
     /// Does each process write a database of its own, for
     /// [`cover::parts::Parts::fold`] to put together?
     pub fn parts(&self) -> bool {
-        self.cover_db.is_some()
-            && self.nacre_lib.is_some()
-            && (self.batch > 1 || self.runner.is_some())
+        self.cover_db.is_some() && self.nacre_lib.is_some()
     }
 }
 
@@ -643,13 +641,14 @@ impl Coverage {
     }
 }
 
-/// Set up `cmd`, a --runner, to give its perls these switches. It gets them
-/// in one variable, which it splits at blanks, as `prove` does. Paths can
-/// have blanks in them too, so what does goes by way of the environment.
-/// Returns directories to put on $PERL5LIB.
-fn runner_switches(cmd: &mut Command, opts: &TestOptions, cover: Option<&Coverage>) -> Vec<String> {
+/// Set up `cmd` to give the perls it starts these switches, `own` and
+/// those of `cover`: a --runner, and the perls that a test starts, as
+/// `cover -test` does. They get them in one variable, which they split at
+/// blanks, as `prove` does. Paths can have blanks in them too, so what does
+/// goes by way of the environment. Returns directories to put on $PERL5LIB.
+fn export_switches(cmd: &mut Command, own: &[String], cover: Option<&Coverage>) -> Vec<String> {
     let blank = |s: &str| s.contains(char::is_whitespace);
-    let mut switches: Vec<String> = opts.switches.clone();
+    let mut switches: Vec<String> = own.to_vec();
     if let Some(c) = cover {
         if blank(&c.options) {
             switches.extend(c.lib.iter().map(|l| format!("-I{}", l.display())));
@@ -733,7 +732,7 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
             .arg(runner)
             .arg("nacre-batch")
             .args(&job.tests);
-        dirs = runner_switches(&mut cmd, opts, cover.as_ref());
+        dirs = export_switches(&mut cmd, &opts.switches, cover.as_ref());
         cmd.env("NACRE_PERL", &opts.perl);
     } else if job.tests.len() == 1 {
         cmd = Command::new(&opts.perl);
@@ -758,6 +757,9 @@ fn job_command(opts: &TestOptions, job: &Job, mux_token: &str) -> Result<Command
         if let Some(h) = &opts.mux_hook {
             cmd.env("NACRE_MUX_HOOK", h);
         }
+    }
+    if opts.runner.is_none() && cover.is_some() {
+        dirs = export_switches(&mut cmd, &[], cover.as_ref());
     }
     cmd.current_dir(&opts.dir);
     if opts.cover_db.is_some() {
@@ -1618,7 +1620,7 @@ mod tests {
             parts_dir: None,
         };
         let mut cmd = Command::new("true");
-        let dirs = runner_switches(&mut cmd, &opts, Coverage::new(&opts).as_ref());
+        let dirs = export_switches(&mut cmd, &opts.switches, Coverage::new(&opts).as_ref());
         assert_eq!(dirs, ["/my dist/lib"]);
         let env = |k: &str| {
             let (_, v) = cmd.get_envs().find(|(n, _)| *n == k).unwrap();

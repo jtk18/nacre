@@ -184,6 +184,8 @@ nacre report
 ```
 
 `nacre test -h` lists the options briefly, `nacre test --help` in full.
+As with `cover -test`, `$HARNESS_PERL_SWITCHES` holds the switches that
+collect coverage, so a test that starts perl can pass them on to it.
 
 If there is a `blib/` directory, Devel::Cover tests the code in it even with
 `-l`, under `prove` too. `nacre test` warns when that code differs from
