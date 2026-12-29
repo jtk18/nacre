@@ -177,6 +177,29 @@ cp t/c.t t/d.t; cp t/c.t t/e.t; cp t/c.t t/f.t
 grep -q "6 test files, 0 failed; 2 processes" out || fail "the mocks were to share a process"
 same --counts --ignore '^t/' alone batched >diff || { mv diff out; fail "a mock took coverage from another test"; }
 
+# A module that an earlier test loaded is compiled once, whatever asks for it
+# (base.pm's require is not the override), and again for a test that deletes
+# it from %INC.
+rm -rf t; mkdir t
+cat >lib/Once.pm <<'EOF'
+package Once;
+our $Loads; $Loads++;
+our $X = $ENV{ONCE_X} // 1;
+sub new { bless {}, shift }
+1;
+EOF
+t a <<<'use Test::More tests => 1; use Once; is $Once::Loads, 1, "the first load";'
+t b <<<'use Test::More tests => 1; my $n; BEGIN { $n = $Once::Loads || 1 } { package Kid; use base "Once"; } is $Once::Loads, $n, "use base";'
+t c <<<'use Test::More tests => 1; my $n; BEGIN { $n = $Once::Loads || 1 } { package Kid2; use parent "Once"; } is $Once::Loads, $n, "use parent";'
+t d <<<'use Test::More tests => 1; ok 1;'
+cp t/d.t t/e.t; cp t/d.t t/f.t
+"$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db once t >out 2>&1 || fail "a module compiled again"
+grep -q "6 test files, 0 failed; 2 processes" out || fail "the tests of Once were to share a process"
+rm t/b.t t/c.t
+t b <<<'use Test::More tests => 1; no warnings "redefine"; delete $INC{"Once.pm"}; local $ENV{ONCE_X} = 2; require Once; is $Once::X, 2, "a reload";'
+rm -rf once
+"$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db once t >out 2>&1 || fail "a module that a test deletes from %INC was not loaded again"
+
 # All tests together have what a batch without --per-test-runs has. No
 # condition may have more outcomes, or fewer, for a test that did not run it.
 # (Every process here has several tests, so none has conditions written by a

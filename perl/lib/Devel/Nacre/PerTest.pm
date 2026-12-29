@@ -31,9 +31,11 @@ package Devel::Nacre::PerTest;
 #     library that Mux takes out of %INC between tests, so that its hook
 #     turns Test::NoWarnings on again, counts as loaded too.
 #   * Loaders look in %INC first (`return 1 if $INC{$file}`), and then no
-#     require is seen. So the suite's modules that an earlier test loaded are
-#     not in %INC when a test starts, and each is put back, with what it
-#     loaded, when something asks for it. They stay in memory.
+#     require is seen. So the suite's modules that an earlier test loaded
+#     have "" in %INC when a test starts, and each gets its path back, with
+#     what it loaded, when something asks for it. They stay in memory, and a
+#     require that the override does not see (base.pm's, compiled before it)
+#     still finds them there. A test that deletes one loads it again.
 #   * Others ask whether the class is there (Mojo::Base, Moo's `extends`). So
 #     the parents and roles of a class count as loaded for it.
 #   * Each run has `loaded`: the files of the suite (those Devel::Cover
@@ -283,20 +285,25 @@ sub _note {
   $Current->{required}{$file} = 1 if $Current;
 }
 
-# Take the suite's modules out of %INC. Only those that came by way of the
-# override, for only it can put them back.
+# Hide the suite's modules in %INC: "" is false to a loader, and perl's own
+# require skips it. Only those that came by way of the override, for only it
+# can put them back.
 sub _hide {
   for my $file (grep { defined $INC{$_} && !$Preloaded{$_} } keys %Loaded) {
-    $Hidden{$file} = delete $INC{$file};
+    $Hidden{$file} = $INC{$file};
+    $INC{$file} = "";
   }
 }
+
+# Is this entry still the one that _hide left, not one the test changed?
+sub _still_hidden { defined $INC{ $_[0] } && $INC{ $_[0] } eq "" }
 
 # Put back files, and what loading them loaded.
 sub _show {
   my @hidden = %Hidden ? grep { exists $Hidden{$_} } _closure(@_) : ();
   for my $file (@hidden) {
     my $path = delete $Hidden{$file};
-    $INC{$file} = $path unless exists $INC{$file};
+    $INC{$file} = $path if _still_hidden($file);
   }
 }
 
@@ -461,7 +468,7 @@ sub before_test {
 
 # The test's file is done, and Mux will want to know what is loaded.
 sub test_ran {
-  exists $INC{$_} or $INC{$_} = $Hidden{$_} for keys %Hidden;
+  _still_hidden($_) and $INC{$_} = $Hidden{$_} for keys %Hidden;
   %Hidden = ();
 }
 
