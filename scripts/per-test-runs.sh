@@ -22,9 +22,7 @@ check() { # name, dist, nacre test options...
   local out=$WORK/$name status=0
   mkdir -p "$out"
   # --no-retry: a rerun of a test that failed in its batch is a second run.
-  # -j1: folded in another order, the parts of a string-eval'd sub defined at
-  # run time can lose its counts, with or without a batch
-  (cd "$dist" && "$NACRE" test "$@" -j1 --batch 1 --per-test-runs --no-retry --no-summary --db "$out/alone" --results "$out/alone.json") \
+  (cd "$dist" && "$NACRE" test "$@" -j3 --batch 1 --per-test-runs --no-retry --no-summary --db "$out/alone" --results "$out/alone.json") \
     >"$out/alone.log" 2>&1 || true
   # one long batch, then short ones side by side
   for how in "-j1 --batch 100" "-j3 --batch 3"; do
@@ -52,10 +50,7 @@ fi
 
 cp -R "$ROOT/fixtures/convoluted" "$WORK/convoluted"
 # t/posix-exit.t: a process of its own writes no run, a batch does.
-# t/generated.t: two subs of one name on one line, as two processes order
-# them by address; folding the parts loses the counts of one of them in
-# some runs, with or without a batch.
-check convoluted "$WORK/convoluted" -l --skip t/posix-exit.t --skip t/generated.t || status=1
+check convoluted "$WORK/convoluted" -l --skip t/posix-exit.t || status=1
 
 mkdir -p "$WORK/mocks/lib" "$WORK/mocks/t"
 cd "$WORK/mocks"
