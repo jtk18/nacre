@@ -86,6 +86,12 @@ use P;
 }
 is P::g(), 3;
 EOF
+# a perl that a test starts is covered too, as with cover -test
+cat >t/child.t <<'EOF'
+use Test::More tests => 1;
+my @sw = split ' ', $ENV{HARNESS_PERL_SWITCHES} // "";
+is `$^X @sw -Ilib -MP -e "print P::never()"`, 3;
+EOF
 summary() {
   perl -MJSON::PP -e '
     local (@ARGV, $/) = "cover_db/cover.json"; my $s = decode_json(<>)->{summary};
