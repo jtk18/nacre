@@ -347,6 +347,15 @@ if perl -MContextual::Return -e1 2>/dev/null; then
   "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 || { cat out; echo "batches: FAILED (caller after Contextual::Return)"; exit 1; }
   ! grep "ended their batch's process early" out || { cat out; echo "batches: FAILED (Contextual::Return ended the batch)"; exit 1; }
 fi
+# Contextual::Return, through Want, reads the context that its caller was
+# called in. Called from the top level of a test, it works as it does alone.
+if perl -MContextual::Return -e1 2>/dev/null; then
+  mkdir -p "$WORK/want/t"
+  cd "$WORK/want"
+  echo "use Test::More tests => 1; use Contextual::Return; sub f { return SCALAR { 7 } } is scalar(f()), 7;" >t/a.t
+  for t in b c d; do echo "use Test::More tests => 1; ok 1;" >"t/$t.t"; done
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 t >out 2>&1 || { cat out; echo "batches: FAILED (Contextual::Return at the top level of a test)"; exit 1; }
+fi
 # A sub that one process mocked and another did not is still one sub. Where
 # Test::MockModule put g back, perl marks the glob imported, and Pod::Coverage
 # leaves g out; where Q is loaded, B::Deparse writes the call to Q::k as &Q::k.

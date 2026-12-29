@@ -720,6 +720,13 @@ sub _gone {
   sort { ($b =~ tr/:/:/) <=> ($a =~ tr/:/:/) || $a cmp $b } keys %gone;
 }
 
+# The test file, by `do`, from a sub of its own: Want (under
+# Contextual::Return) panics with "null list in lastop" when a block or a
+# loop of the same sub encloses the `do`.
+sub _do_test {
+  eval q{package main; do $Devel::Nacre::Mux::File; die $@ if $@; 1}
+}
+
 sub _run_one {
   my ($i, $file, $saved) = @_;
   my $src = _source($file);
@@ -769,7 +776,7 @@ sub _run_one {
       print STDERR qq{Can't open perl script "$file": } . (-e _ ? "Permission denied" : "No such file or directory") . "\n";
       $exit = 2;
     } else {
-    eval q{package main; do $Devel::Nacre::Mux::File; die $@ if $@; 1} or do {
+    _do_test() or do {
       my $e = $@;
       if (ref $e && ref $e eq "Devel::Nacre::Mux::Exit") {
         $exit = $e->code;
