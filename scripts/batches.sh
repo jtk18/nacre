@@ -237,6 +237,43 @@ EOF
     { cat out; echo "batches: FAILED (Carp::Always through a test library)"; exit 1; }
   ! grep "ended their batch's process early" out ||
     { cat out; echo "batches: FAILED (a test library with Carp::Always ended the batch)"; exit 1; }
+  # A test library that the tests require by a path, which perl looks for in
+  # no directory of @INC, so the hook can't answer for it: the batch ends, and
+  # the next test loads it, in a process of its own.
+  mkdir -p "$WORK/bypath/t" "$WORK/bypath/bin"
+  cd "$WORK/bypath"
+  cat >bin/tool <<'EOF'
+package Tool;
+use strict;
+use warnings FATAL => 'all';
+use Carp::Always;
+sub main { 1 }
+1;
+EOF
+  for t in a b c d; do
+    echo "use Test::More tests => 1; require_ok './bin/tool';" >"t/$t.t"
+  done
+  "$NACRE" test -l -j1 --no-cover --no-retry --results alone.json t >out 2>&1 || { cat out; exit 1; }
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v --results batch.json t >out 2>&1 ||
+    { cat out; echo "batches: FAILED (a test library required by its path)"; exit 1; }
+  verdicts alone.json >want
+  verdicts batch.json >got
+  diff want got || { cat out; echo "batches: FAILED (a test library required by its path: not as alone)"; exit 1; }
+  # Code that only looks in %INC for Carp::Always, or prose that names a
+  # module, loads neither: no test that uses it gets Carp::Always turned on.
+  mkdir -p "$WORK/mention/t" "$WORK/mention/lib"
+  cd "$WORK/mention"
+  echo 'package Hint; sub hint { $INC{"Carp/Always.pm"} ? "" : "use Carp::Always for a trace" } 1;' >lib/Hint.pm
+  echo "package Real; use Carp::Always; 1;" >lib/Real.pm
+  printf 'package Prose;\nour $About = "this goes well with Real";\n1;\n' >lib/Prose.pm
+  echo "use Test::More tests => 1; use Real; use Hint; use Prose; ok 1, 'a';" >t/a.t
+  echo "use Test::More tests => 1; use Hint; ok !\$Carp::Verbose && !\$SIG{__DIE__}, 'b';" >t/b.t
+  echo "use Test::More tests => 1; use Prose; ok !\$Carp::Verbose && !\$SIG{__DIE__}, 'c';" >t/c.t
+  for t in d e f; do
+    echo "use Test::More tests => 1; ok 1, '$t';" >"t/$t.t"
+  done
+  "$NACRE" test -l -j1 --no-cover --no-retry --batch 8 -v t >out 2>&1 ||
+    { cat out; echo "batches: FAILED (a module that only names Carp::Always turned it on)"; exit 1; }
 fi
 # A test starts with $? at 0, as it does in a new perl, whatever the test
 # before it in the batch ran. At -j1 the first two of four files share a process.

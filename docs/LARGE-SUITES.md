@@ -148,7 +148,8 @@ in a new one:
   a process of its own, and the next test that uses it gets its handler
   again. Carp::Always is turned off after each test that turned it on.
   It is the same if a test library of yours does the `use` for the tests,
-  unless it uses both modules: then the process does end;
+  unless it uses both modules, or the tests load it by its path
+  (`require "./bin/tool"`): then the process does end;
 * code from another file that would have to go with what the test added: a
   script it loaded with `require "./bin/tool.pl"`, or a module whose package
   it reopened to replace a sub.

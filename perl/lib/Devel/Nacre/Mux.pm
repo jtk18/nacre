@@ -397,13 +397,15 @@ sub _taken_back {
     return 0;
   }
   my %libs = _test_libraries();
-  !grep { keys %$_ > 1 } values %libs
+  # perl asks @INC, and so the hook, only for a path that is relative
+  !grep { keys %{ $libs{$_} } > 1 || m{\A\.{0,2}/} } keys %libs
 }
 
 # Modules that load Test::NoWarnings or Carp::Always for the tests (a test
 # library with `use Test::NoWarnings` in it), or load one that does. They are
 # loaded once, so the next test to use one would get no handler, and would
-# pass whatever it warns about. Told by their source, which names the module.
+# pass whatever it warns about. Told by their source, in which a statement
+# loads the module.
 # Returns (key in %INC => { module => 1 }).
 my (%Code, %Tests);
 sub _test_libraries {
@@ -421,9 +423,9 @@ sub _test_libraries {
       (my $name = $k) =~ s{/}{::}g;
       $name =~ s/\.pm\z//;
       my $named = qr/(?<![\w:\$\@%&])(?:\Q$name\E|\Q$k\E)(?![\w:])/;
-      # a test library's name may be any word (T.pm): only where it is loaded
-      $named = qr/\b(?:use|require|load|extends|with)(?:_\w+)?\b[^;]*?$named|$named['"]?\s*->\s*import\b/
-        if $k ne "$own.pm";
+      # only where a statement loads it: a name may be any word (T.pm), and
+      # code can look in %INC for a module that it does not load
+      $named = qr/(?:^|[;{])\s*(?:use|require|load|extends|with)(?:_\w+)?\b[^;\n]*?$named|$named['"]?\s*->\s*import\b/m;
       for my $f (@files) {
         next if $f eq $k || $found{$f}{$module};
         my $code = $Code{ $INC{$f} } //= _code($INC{$f});
@@ -460,7 +462,7 @@ my $Library_hook = sub {
   $_->import for sort keys %on;
   # and those that it loads, or that load it
   for my $l (keys %Library) {
-    $INC{$l} //= $Library{$l}[0] if !grep { !$on{$_} } keys %{ $Library{$l}[1] };
+    $INC{$l} = $Library{$l}[0] if !exists $INC{$l} && !grep { !$on{$_} } keys %{ $Library{$l}[1] };
   }
   my $src = qq{#line 1 "@{[__FILE__]}"\n1;\n};
   return \$src;
@@ -470,15 +472,17 @@ sub _hook_first {
   @INC = ($Library_hook, grep { !ref || $_ != $Library_hook } @INC);
 }
 
+# Not over an entry that a test made: a require that failed leaves undef,
+# which perl will not let anything replace.
 sub _put_libraries_back {
-  $INC{$_} //= $Library{$_}[0] for keys %Library;
+  exists $INC{$_} or $INC{$_} = $Library{$_}[0] for keys %Library;
 }
 
 my $Lib_import;
 sub _take_libraries_out {
   _put_libraries_back();
   my %libs = _test_libraries();
-  %Library = map { $_ => [ $INC{$_}, $libs{$_} ] } keys %libs;
+  %Library = map { $_ => [ $INC{$_}, $libs{$_} ] } grep { !m{\A\.{0,2}/} } keys %libs;
   return unless %Library;
   delete @INC{ keys %Library };
   return if $Lib_import;
