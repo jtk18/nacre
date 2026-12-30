@@ -25,9 +25,9 @@ package Devel::Nacre::PerTest;
 #     it loads would be in the test's run. A CORE::GLOBAL::require notes what
 #     each file loads and what its loading ran; a test that requires a file
 #     gets that file, what it loads, and what their loading ran, as if it
-#     had loaded them itself. Moo's and Role::Tiny's loaders return before
-#     they require a module that is loaded, and Module::Runtime's calls
-#     CORE::require, so those three are wrapped to tell it too. A test
+#     had loaded them itself. The loaders in %Loaders return before they
+#     require a module that is loaded, or call CORE::require, so they are
+#     wrapped to tell it too. A test
 #     library that Mux takes out of %INC between tests, so that its hook
 #     turns Test::NoWarnings on again, counts as loaded too.
 #   * Loaders look in %INC first (`return 1 if $INC{$file}`), and then no
@@ -88,11 +88,15 @@ my %Shown;             # files for which _show has nothing left to put back
 
 # Loaders that return before they require a module that %INC has, or that
 # call CORE::require, which the override doesn't see: file => the sub, and
-# whether to load through _require (else only note).
+# whether to load through _require (else only note), and which argument is
+# the class, if not the first.
 my %Loaders = (
   "Moo/_Utils.pm"     => [ "Moo::_Utils::_load_module",       0 ],
   "Role/Tiny.pm"      => [ "Role::Tiny::_load_module",        0 ],
   "Module/Runtime.pm" => [ "Module::Runtime::require_module", 1 ],
+  "Class/Load.pm"     => [ "Class::Load::try_load_class",     0 ],
+  # a method: the class to load comes after the one it is called on
+  "Class/C3/Componentised.pm" => [ "Class::C3::Componentised::ensure_class_loaded", 0, 1 ],
 );
 my %Preloaded;         # %INC when this loaded: Devel::Cover's, nacre's, -M's
 our $Keep_secs = 0;
@@ -378,12 +382,12 @@ sub _module_file {
 sub _wrap_loader {
   my ($file) = @_;
   my $loader = delete $Loaders{$file} or return;
-  my ($name, $load) = @$loader;
+  my ($name, $load, $arg) = (@$loader, 0);
   no strict "refs";
   no warnings "redefine";
   my $orig = defined &$name ? \&$name : return;
   my $wrap = sub {
-    my $f = _module_file($_[0]);
+    my $f = _module_file($_[$arg]);
     if (defined $f) { $load ? _require($f) : _note($f) }
     goto &$orig;
   };

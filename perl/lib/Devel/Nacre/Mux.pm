@@ -699,6 +699,13 @@ sub _reset_frameworks {
     no warnings "once";
     delete @$_{ "main", @gone } for \(%Role::Tiny::INFO, %Role::Tiny::APPLIED_TO, %Moo::Role::INFO, %Moo::MAKERS);
   }
+  if ($INC{"DBIx/Class/AccessorGroup.pm"} && DBIx::Class::AccessorGroup->can("get_component_class")) {
+    # DBIx::Class notes the classes that it has loaded, and doesn't ask for
+    # one again: Devel::Nacre::PerTest would not see that the next test uses it
+    my $v = eval { _pad_vars(DBIx::Class::AccessorGroup->can("get_component_class")) } || {};
+    my $noted = $v->{'$successfully_loaded_components'};
+    $$noted = undef if ref $noted eq "REF";
+  }
   if ($INC{"Dancer2.pm"} && ref $Dancer2::runner) {
     # Dancer2 keeps the apps of the process by name, and gives the next
     # `package App; use Dancer2;` the first one's. Those of modules stay.

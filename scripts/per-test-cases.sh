@@ -252,6 +252,29 @@ pair base
 printf 'package BHook;\nuse BKid2;\nsub before_test { }\n1;\n' >lib/BHook.pm
 pair hook --mux-hook BHook
 
+# A loader that asks whether the class is there, before it looks in %INC: no
+# sub of Plain runs, so only the loader's caller tells who loaded it.
+rm -rf t; mkdir t; mkdir -p t/lib/Class/C3
+cat >t/lib/Class/C3/Componentised.pm <<'EOF'
+package Class::C3::Componentised;
+sub ensure_class_loaded {
+  my ($class, $f) = @_;
+  no strict "refs";
+  return if ${"${f}::VERSION"} || @{"${f}::ISA"};
+  (my $file = "$f.pm") =~ s{::}{/}g;
+  require $file;
+  return;
+}
+1;
+EOF
+printf 'package Plain;\nour $VERSION = 1;\nuse BUtil;\nsub never { 1 }\n1;\n' >lib/Plain.pm
+t a <<<'use Test::More tests => 1; use lib "t/lib"; use Class::C3::Componentised; Class::C3::Componentised->ensure_class_loaded("Plain"); is $Plain::VERSION, 1;'
+cp t/a.t t/b.t
+t c <<<'use Test::More tests => 1; use lib "t/lib"; use Class::C3::Componentised; ok 1;'
+t d <<<'use Test::More tests => 1; ok 1;'
+cp t/d.t t/e.t; cp t/d.t t/f.t
+pair loader
+
 # Subs made when a file loads, over plain values: the tests that ran them keep
 # that when a later test replaces them all. And a sub of a file loaded again.
 rm -rf t; mkdir t
