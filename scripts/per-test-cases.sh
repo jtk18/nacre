@@ -278,8 +278,76 @@ for i in d e; do t $i <<<'use Test::More tests => 1; require q{a"quote.pl}; is(U
 t f <<<'use Test::More tests => 1; ok 1;'
 pair unasked
 
+# A run has all that Devel::Cover writes: digests, packed counts, times. A
+# require gives what the file returns, or its error, and the file sees who
+# asked for it, as if nothing was in between. And a condition with a require or
+# an exit in it is written as it is without nacre's overrides of them.
+rm -rf t; mkdir t
+cat >lib/Whole.pm <<'EOF'
+package Whole;
+our @Caller = caller;
+
+=head2 f
+
+Has a branch and a condition.
+
+=cut
+
+sub f {
+  my ($x, $y) = @_;
+  if ($x && $y) { return 1 }
+  exit if $x && $y;
+  exit 3 if $y && $x > 5;
+  require Whole::Not if $x && $x > 5;
+  require "Whole/Not.pm" if $y && $y > 5;
+  $x && $x > 5 && exit or $y && $y > 5 && exit 4 or $x && $x > 6 && require Whole::Not;
+  return $x || $y;
+}
+1;
+EOF
+printf 'package Answer;\n42;\n' >lib/Answer.pm
+printf 'package Whole::Bad;\ndie "bad file\\n";\n' >lib/Bad.pm
+printf 'package Whole::Syntax;\nmy $x = ;\n1;\n' >lib/Syntax.pm
+t a <<<'use Test::More tests => 1; use Whole; ok Whole::f(1, 1);'
+t b <<<'use Test::More tests => 1; use Whole; ok !Whole::f(0, 0);'
+t c <<'EOF'
+use Test::More tests => 6;
+is require(Answer), 42, "what a file of the suite returns";
+ok require(Text::Abbrev), "what another returns";
+for my $what (qw( Bad.pm Syntax.pm Not/There.pm )) {
+  my $ok = eval { require $what; 1 };
+  like $@, $what eq "Bad.pm" ? qr/^bad file$/m : $what eq "Syntax.pm" ? qr{^syntax error at \S*lib/Syntax\.pm line 2,}m
+    : qr{^Can't locate Not/There\.pm in \@INC .* at \S*t/c\.t line 5\.$}m, "$what fails";
+}
+ok !$INC{"Not/There.pm"};
+EOF
+printf 'package Asked;\nour @C = caller;\n1;\n' >lib/Asked.pm
+t d <<'EOF'
+use Test::More tests => 1;
+
+require Asked; like "@Asked::C", qr{^main \S*t/d\.t 3$}, "who asked for it";
+EOF
+t e <<<'use Test::More tests => 1; use Whole; ok Whole::f(1, 0);'
+t f <<<'use Test::More tests => 1; ok 1;'
+pair whole
+"$ROOT/scripts/same-runs.pl" whole.alone whole.batched >out || fail "the runs are not whole"
+
+# A role that a test composes, and that was loaded for another test
+if perl -MRole::Tiny::With -e1 2>/dev/null; then
+  rm -rf t; mkdir t
+  printf 'package RUtil;\nour $X = 1;\n1;\n' >lib/RUtil.pm
+  printf 'package RRole;\nuse Role::Tiny;\nuse RUtil;\nsub r { 1 }\n1;\n' >lib/RRole.pm
+  printf 'package RClass;\nuse Role::Tiny::With;\nwith "RRole";\nsub new { bless {}, shift }\n1;\n' >lib/RClass.pm
+  t a <<<'use Test::More tests => 1; use RClass; ok(RClass->new);'
+  t b <<<'use Test::More tests => 1; { package K; use Role::Tiny::With; with "RRole"; } ok 1;'
+  t c <<<'use Test::More tests => 1; use RClass; ok 1;'
+  for i in d e f; do t $i <<<'use Test::More tests => 1; ok 1;'; done
+  pair role
+fi
+
 # Switched off, it is a batch like any other, and it can log its times.
 NACRE_PER_TEST=0 "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db off t >out 2>&1 || fail "NACRE_PER_TEST=0"
+[ "$(ls -d off/runs/* | wc -l)" -eq 2 ] || fail "NACRE_PER_TEST=0: a run for each test"
 NACRE_PER_TEST_STATS=$PWD/stats "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db stats.db t >out 2>&1 || fail "NACRE_PER_TEST_STATS"
 grep -q '^per-test .*: tests [1-9]' stats || fail "no statistics"
 
