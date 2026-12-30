@@ -84,6 +84,7 @@ my $Cvs;               # Devel::Cover's own %Cvs
 my (%Ends, %End_files); # the END blocks of the suite's modules, and the files with one
 my $Before_ends;       # the counts when all that is left to run is END blocks
 my %Hidden;            # key in %INC => its value, for what this test has not asked for
+my %Shown;             # files for which _show has nothing left to put back
 
 # Loaders that return before they require a module that %INC has, or that
 # call CORE::require, which the override doesn't see: file => the sub, and
@@ -123,15 +124,19 @@ sub _delta {
   my %d;
   for my $k (qw( statement time )) {
     my ($o, $n) = ($old->{$k}, $new->{$k});
-    for (keys %$n) {
-      my $v = ($n->{$_} || 0) - ($o->{$_} || 0);
-      $d{$k}{$_} = $v if $v > 0;
+    my %up;
+    while (my ($key, $v) = each %$n) {
+      my $was = $o->{$key} || 0;
+      $up{$key} = $v - $was if ($v || 0) > $was;
     }
+    $d{$k} = \%up if %up;
   }
   for my $k (qw( branch condition )) {
     my ($o, $n) = ($old->{$k}, $new->{$k});
     for my $key (keys %$n) {
       my ($was, $is) = ($o->{$key} || [], $n->{$key});
+      # most are as they were: this runs for each file that is loaded
+      { no warnings "uninitialized"; next if "@$is" eq "@$was" }
       my @v = map { ($is->[$_] || 0) - ($was->[$_] || 0) } 0 .. $#$is;
       @v[ grep { $_ == 0 || $_ == 5 } 0 .. $#$is ] = @{$is}[ grep { $_ == 0 || $_ == 5 } 0 .. $#$is ]
         if $k eq "condition";
@@ -216,8 +221,8 @@ sub _keep {
       }
       next unless ref \$glob eq "GLOB";
       my $code = *{$glob}{CODE} or next;
-      next if B::svref_2object($code)->CvFLAGS & B::CVf_CLONED();
-      $Kept{ 0 + $code } //= $code;
+      next if $Kept{ 0 + $code } || B::svref_2object($code)->CvFLAGS & B::CVf_CLONED();
+      $Kept{ 0 + $code } = $code;
     }
     ($Stash_size{$pkg}, $Stash_kids{$pkg}) = ($size, \@kids);
     push @todo, @kids;
@@ -285,14 +290,23 @@ sub _is_file { defined $_[0] && !ref $_[0] && $_[0] =~ m{\.p[lmh]\z|/} }
 sub _note {
   my ($file) = @_;
   _show($file);
-  $Loads{ $Loading[-1] }{$file} = 1 if @Loading;
+  _loads($Loading[-1], $file) if @Loading;
   $Current->{required}{$file} = 1 if $Current;
+}
+
+sub _loads {
+  my ($file, @loaded) = @_;
+  for (grep { !$Loads{$file}{$_} } @loaded) {
+    $Loads{$file}{$_} = 1;
+    %Shown = ();
+  }
 }
 
 # Hide the suite's modules in %INC: "" is false to a loader, and perl's own
 # require skips it. Only those that came by way of the override, for only it
 # can put them back.
 sub _hide {
+  %Shown = ();
   for my $file (grep { defined $INC{$_} && !$Preloaded{$_} } keys %Loaded) {
     $Hidden{$file} = $INC{$file};
     $INC{$file} = "";
@@ -304,8 +318,11 @@ sub _still_hidden { defined $INC{ $_[0] } && $INC{ $_[0] } eq "" }
 
 # Put back files, and what loading them loaded.
 sub _show {
-  my @hidden = %Hidden ? grep { exists $Hidden{$_} } _closure(@_) : ();
-  for my $file (@hidden) {
+  my ($asked) = @_;
+  return if $Shown{$asked};
+  my @files = _closure($asked);
+  @Shown{@files} = (1) x @files;
+  for my $file (grep { exists $Hidden{$_} } @files) {
     my $path = delete $Hidden{$file};
     $INC{$file} = $path if _still_hidden($file);
   }
@@ -355,6 +372,10 @@ sub _wrap_loader {
 
 sub _require {
   my ($file) = @_;
+  # A sub can require a module each time it is called: nothing is left to do
+  # for one that this test has asked for before.
+  return CORE::require($file)
+    if defined $file && $Shown{$file} && $INC{$file} && !@Loading && $Current && $Current->{required}{$file};
   return _real()->($file) unless _is_file($file);
   _note($file);
   return CORE::require($file) if exists $INC{$file};
@@ -383,7 +404,7 @@ sub _require {
     $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
     _hold_ends();
     (my $pkg = $file) =~ s{/}{::}g;
-    $Loads{$file}{$_} = 1 for $pkg =~ s/\.pm\z// ? grep({ $_ ne $file } _parents($pkg)) : ();
+    _loads($file, grep { $_ ne $file } _parents($pkg)) if $pkg =~ s/\.pm\z//;
   }
   die $err unless $ok;
   $r
@@ -430,12 +451,12 @@ sub _add_loading {
 # sub of a file had loaded it, and what comes with it.
 sub _add_unasked {
   my %file_of = map { (Devel::Cover::normalised_file($INC{$_}) => $_) } grep { defined $INC{$_} } keys %Loaded;
-  my %by_op;
+  my (%by_op, %file_at);
   for my $code (values %Kept) {
     my $cv = B::svref_2object($code);
     my $path = $cv->FILE // next;
-    next unless Devel::Cover::use_file($path);
-    my $file = $file_of{ Devel::Cover::normalised_file($path) } // next;
+    $file_at{$path} //= Devel::Cover::use_file($path) && $file_of{ Devel::Cover::normalised_file($path) } || "";
+    my $file = $file_at{$path} or next;
     my (undef, $start) = Devel::Cover::sub_info($cv);
     $by_op{ Devel::Cover::get_key($start) } = $file if $start;
   }
@@ -525,16 +546,18 @@ sub _spelling {
 }
 
 # Run a test's add_*_cover: Devel::Cover's state is the test's for the call.
+# Of %Run, those change only count and vec: the process's own call, which came
+# first, has set the file's digest. This runs for each statement of each test,
+# so it doesn't copy the rest.
 sub _replay {
   my ($t, $add, @args) = @_;
-  my %process = %$Run;
+  my @process  = @$Run{qw( count vec )};
   my $coverage = $$Coverage;
-  %$Run = (%process, count => $t->{count} ||= {}, vec => $t->{vec} ||= {});
+  @$Run{qw( count vec )} = ($t->{count} ||= {}, $t->{vec} ||= {});
   $$Coverage = $t->{coverage};
   my $ok = eval { $add->(@args); 1 };
   my $err = $@;
-  @$t{qw( count vec )} = @$Run{qw( count vec )};
-  %$Run = %process;
+  @$Run{qw( count vec )} = @process;
   $$Coverage = $coverage;
   die $err unless $ok;
 }
