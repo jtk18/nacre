@@ -958,6 +958,7 @@ sub main {
   open $saved{out}, ">&", \*STDOUT or die "Devel::Nacre::Mux: dup stdout: $!";
   open $saved{in},  "<&", \*STDIN  or die "Devel::Nacre::Mux: dup stdin: $!";
   $saved{out}->autoflush(1);
+  _tell("batch_starts");
   if ($Hook) {
     (my $pm = "$Hook.pm") =~ s{::}{/}g;
     require $pm;

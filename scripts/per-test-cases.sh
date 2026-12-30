@@ -227,6 +227,55 @@ rm -rf alone skips
 "$NACRE" test -l -j1 --batch 99 --per-test-runs -v --db skips t >out 2>&1 || fail "the skips, batched"
 same alone skips >out || fail "the batch run of a test that skipped itself and ran again counts"
 
+# What these load, and what that runs, counts for every test: base.pm's and
+# if.pm's requires, which Devel::Cover compiled before the override, and what
+# the suite's own hook loaded before the first test.
+pair() { # name, nacre test options...: what t/ gives alone and in one batch
+  local name=$1; shift
+  "$NACRE" test -l -j1 --batch 1 --per-test-runs --no-retry --db "$name.alone" "$@" t >out 2>&1 || fail "$name, alone"
+  "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db "$name.batched" "$@" t >out 2>&1 || fail "$name, batched"
+  grep -q "6 test files, 0 failed; 2 processes" out || fail "$name: the tests were to share a process"
+  same --ignore '^t/' "$name.alone" "$name.batched" >diff || { mv diff out; fail "$name"; }
+}
+rm -rf t; mkdir t
+printf 'package BUtil;\nour $X = 1;\n1;\n' >lib/BUtil.pm
+printf 'package BTop;\nuse BUtil;\nsub new { bless {}, shift }\n1;\n' >lib/BTop.pm
+printf 'package BKid1;\nuse base "BTop";\n1;\n' >lib/BKid1.pm
+printf 'package BKid2;\nuse base "BTop";\nuse if 1, "BIf";\n1;\n' >lib/BKid2.pm
+printf 'package BIf;\nour $X = 1;\n1;\n' >lib/BIf.pm
+t a <<<'use Test::More tests => 1; use BKid1; use BIf; ok 1;'
+t b <<<'use Test::More tests => 1; use BKid2; ok 1;'
+t c <<<'use Test::More tests => 1; { package K; use base "BTop"; } ok(K->new);'
+t d <<<'use Test::More tests => 1; ok 1;'
+cp t/d.t t/e.t; cp t/d.t t/f.t
+pair base
+printf 'package BHook;\nuse BKid2;\nsub before_test { }\n1;\n' >lib/BHook.pm
+pair hook --mux-hook BHook
+
+# Subs made when a file loads, over plain values: the tests that ran them keep
+# that when a later test replaces them all. And a sub of a file loaded again.
+rm -rf t; mkdir t
+cat >lib/Acc.pm <<'EOF'
+package Acc;
+for my $n (qw( name age )) {
+  no strict "refs";
+  *$n = sub {
+    my $s = shift;
+    return $s->{$n} || "none";
+  };
+}
+1;
+EOF
+printf 'package Again;\nour $X = $ENV{AGAIN} || 1;\nsub f {\n  return $X;\n}\n1;\n' >lib/Again.pm
+t a <<<'use Test::More tests => 1; use Acc; is Acc::name({}), "none";'
+t b <<<'use Test::More tests => 1; use Acc; { no warnings; *Acc::name = *Acc::age = sub { "mock" }; } is Acc::name({}), "mock";'
+t c <<<'use Test::More tests => 1; no warnings; use Again; delete $INC{"Again.pm"}; local $ENV{AGAIN} = 2; require Again; is Again::f(), 2;'
+t d <<<'use Test::More tests => 1; no warnings; use Again; delete $INC{"Again.pm"}; local $ENV{AGAIN} = 3; require Again; is Again::f(), 3;'
+# a handler sees the error of a require once
+t e <<<'use Test::More tests => 1; my $n = 0; { local $SIG{__DIE__} = sub { $n++ }; eval { require Not::There }; } is $n, 1;'
+t f <<<'use Test::More tests => 1; ok 1;'
+pair replaced
+
 # All tests together have what a batch without --per-test-runs has. No
 # condition may have more outcomes, or fewer, for a test that did not run it.
 # (Every process here has several tests, so none has conditions written by a

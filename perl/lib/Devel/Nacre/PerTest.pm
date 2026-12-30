@@ -193,10 +193,26 @@ sub _subtract {
 # still there for the walk, with what the tests before ran in it. With a
 # process per test, Devel::Cover's CHECK does that for the subs the test
 # loads when it compiles; in a batch the tests compile after CHECK. Not a
-# closure: its ops are its prototype's, and holding it would keep what it
-# closed over alive, such as the Test::MockModule object of a mock that
-# calls ->original, which then never puts the sub back.
+# closure over a reference: holding it would keep that alive, such as the
+# Test::MockModule object of a mock that calls ->original, which then never
+# puts the sub back. One over plain values (`*$name = sub { ... $name }`) is
+# held: its ops are its prototype's, and that goes when the file has loaded.
 my (%Stash_size, %Stash_kids);
+my $Outer;    # the flag of a pad name that a closure has from outside
+
+sub _holds_ref {
+  my ($cv) = @_;
+  my ($names, $values) = eval { map { [ $_->ARRAY ] } ($cv->PADLIST->ARRAY)[ 0, 1 ] } or return 1;
+  for my $i (1 .. $#$names) {
+    my $name = $names->[$i];
+    # only what comes from outside the sub
+    next unless $name->can("PV") && defined $name->PV && $name->FLAGS & $Outer;
+    my $v = $values->[$i];
+    next if !$v || $v->isa("B::SPECIAL");
+    return 1 if $name->PV !~ /\A\$/ || ref ${ $v->object_2svref };
+  }
+  0
+}
 
 sub _keep {
   my $t = Time::HiRes::time();
@@ -221,7 +237,9 @@ sub _keep {
       }
       next unless ref \$glob eq "GLOB";
       my $code = *{$glob}{CODE} or next;
-      next if $Kept{ 0 + $code } || B::svref_2object($code)->CvFLAGS & B::CVf_CLONED();
+      next if $Kept{ 0 + $code };
+      my $cv = B::svref_2object($code);
+      next if $cv->CvFLAGS & B::CVf_CLONED() && _holds_ref($cv);
       $Kept{ 0 + $code } = $code;
     }
     ($Stash_size{$pkg}, $Stash_kids{$pkg}) = ($size, \@kids);
@@ -253,6 +271,9 @@ sub _real {
   $code || sub { CORE::require($_[0]) }
 }
 
+# A handler has seen this error once.
+sub _rethrow { local $SIG{__DIE__}; die $_[0] }
+
 # Load a file that Devel::Cover doesn't count, noting what it loads.
 sub _load {
   my ($file) = @_;
@@ -265,7 +286,7 @@ sub _load {
     $err = $@;
   }
   pop @Loading;
-  die $err unless $ok;
+  _rethrow($err) unless $ok;
   _wrap_loader($file) if $Loaders{$file};
   $r
 }
@@ -396,6 +417,8 @@ sub _require {
     $err = $@;
   }
   pop @Loading;
+  # a file that is loaded again replaces subs, and adds none to its package
+  %Stash_size = () if $Loaded{$file};
   _keep() if $ok && !@Loading && $Current;
   _wrap_loader($file) if $ok && $Loaders{$file};
   if ($ok) {
@@ -406,7 +429,7 @@ sub _require {
     (my $pkg = $file) =~ s{/}{::}g;
     _loads($file, grep { $_ ne $file } _parents($pkg)) if $pkg =~ s/\.pm\z//;
   }
-  die $err unless $ok;
+  _rethrow($err) unless $ok;
   $r
 }
 
@@ -471,16 +494,31 @@ sub _add_unasked {
   }
 }
 
+# From here on, see each require. Only a batch needs to: a process of one test
+# has no file that is loaded already. Devel::Cover has loaded base.pm and
+# if.pm, whose require is compiled as perl's own: compile them again, for what
+# they load to be seen.
+sub _watch {
+  return if defined $Pid;
+  $Pid = $$;
+  no warnings "once";
+  *CORE::GLOBAL::require = \&_require;
+  _wrap_loader($_) for grep { $INC{$_} } keys %Loaders;
+  local ($@, $SIG{__DIE__}, $^W);
+  local $SIG{__WARN__} = sub { };    # (their subs are redefined)
+  for my $file (grep { $INC{$_} } qw( base.pm if.pm )) {
+    my $path = delete $INC{$file};
+    eval { CORE::require($file); 1 } or $INC{$file} = $path;
+  }
+}
+
+# Mux is about to load the suite's hook, which can load the suite's modules.
+sub batch_starts { _watch() }
+
 sub before_test {
   my (undef, $file) = @_;
   _end_test() if $Current;
-  # Only a batch needs to see a require of a file that is loaded already.
-  unless (defined $Pid) {
-    no warnings "once";
-    *CORE::GLOBAL::require = \&_require;
-    _wrap_loader($_) for grep { $INC{$_} } keys %Loaders;
-  }
-  $Pid //= $$;
+  _watch();
   $Current = {
     test     => $file,
     before   => _counts(),
@@ -614,6 +652,7 @@ sub import {
   $Cvs      = Devel::Nacre::Parts::_lexical('%Cvs',      qw( check_files ));
   require Time::HiRes;
   require B;
+  $Outer = B->can("PADNAMEt_OUTER") ? B::PADNAMEt_OUTER() : B::SVf_FAKE();
   require Scalar::Util;
   require Storable;
   no warnings qw( once redefine );
