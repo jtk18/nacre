@@ -408,8 +408,8 @@ sub _require {
   return CORE::require($file) if exists $INC{$file};
   # a test library that Mux took out of %INC, for its hook to turn on
   # Test::NoWarnings again: perl loads nothing, as if it were in %INC
-  return CORE::require($file) if $Loaded{$file} && Devel::Nacre::Mux->can("_library_hook_answers")
-    && Devel::Nacre::Mux::_library_hook_answers($file);
+  return CORE::require($file) if $Loaded{$file} && Devel::Nacre::Mux->can("library_hook_answers")
+    && Devel::Nacre::Mux::library_hook_answers($file);
   # Only what loading a covered file runs is worth counting; the rest only
   # says what it loads.
   return _load($file) unless _covered($file);
