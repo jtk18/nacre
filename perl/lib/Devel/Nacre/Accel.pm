@@ -22,13 +22,14 @@ package Devel::Nacre::Accel;
 # doesn't know is a library). %Devel::Cover::Files caches per file whether
 # to collect, under both the name as compiled and the normalised (absolute)
 # name; Devel::Cover's import has already run when we load.
-BEGIN {
-  require Cwd;
-  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
-}
-
 use strict;
 use warnings;
+
+BEGIN {
+  require Cwd;
+  no warnings "once";
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
 
 our $VERSION = "0.01";
 

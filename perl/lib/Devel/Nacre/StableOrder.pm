@@ -28,13 +28,14 @@ package Devel::Nacre::StableOrder;
 # (closure clones), so their relative order does not matter.
 
 # Never report on this file itself (see Devel::Nacre::Accel).
-BEGIN {
-  require Cwd;
-  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
-}
-
 use strict;
 use warnings;
+
+BEGIN {
+  require Cwd;
+  no warnings "once";
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
 use B ();
 
 defined &Devel::Cover::get_cover_progress

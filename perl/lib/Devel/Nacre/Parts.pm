@@ -13,13 +13,14 @@ package Devel::Nacre::Parts;
 # tests are done (src/nacre/cover/parts.rs).
 #
 # Load it after every other add-on: it goes around their _report.
-BEGIN {
-  require Cwd;
-  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
-}
-
 use strict;
 use warnings;
+
+BEGIN {
+  require Cwd;
+  no warnings "once";
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
 use B ();
 
 our $VERSION = "0.01";
@@ -58,7 +59,7 @@ sub import {
     my $mode = (stat $shared)[2];
     my $own  = sprintf "%s/%s%d.%d.%05d", $parts, defined $process ? "$process-" : "", time, $$, rand 2**16;
     mkdir $own or die "Can't mkdir $own: $!\n";
-    chmod $mode & 0777, $own if defined $mode;
+    chmod $mode & oct 777, $own if defined $mode;
     $$db = $own;
     $$digests->{file} = "$own/digests" if ref $$digests;
     $report->(@_);

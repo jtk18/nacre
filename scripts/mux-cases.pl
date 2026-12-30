@@ -30,7 +30,7 @@ my @cases;
 #                             place of comparing the two
 sub suite { my ($name, $files, %o) = @_; push @cases, { %o, name => $name, files => $files } }
 
-require "$root/scripts/mux-cases/$_.pl" for qw(process state frameworks);
+require "$root/scripts/mux-cases/$_.pl" for qw(process state frameworks);  ## no critic (RequireBarewordIncludes) - files, not modules
 
 sub write_file {
   my ($file, $src) = @_;

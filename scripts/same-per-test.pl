@@ -16,8 +16,8 @@ use warnings;
 use Getopt::Long;
 use JSON::PP;
 
-GetOptions("counts" => \my $Counts, "union" => \my $Union, "ignore=s" => \(my $Ignore = "^t/")) && @ARGV == 2
-  or die "usage: $0 [--counts] [--union] [--ignore RE] alone batched\n";
+my $known = GetOptions("counts" => \my $Counts, "union" => \my $Union, "ignore=s" => \(my $Ignore = "^t/"));
+die "usage: $0 [--counts] [--union] [--ignore RE] alone batched\n" unless $known && @ARGV == 2;
 sub slurp { local (@ARGV, $/) = $_[0]; decode_json(scalar <>) }
 
 # test => { "what" => 1 }
@@ -32,25 +32,28 @@ sub tests {
       for my $file (grep $_ !~ $Ignore, keys %{ $r->{count} }) {
         $t->{"measured $file"} = 1;
         my $st = $st{ $r->{digests}{$file} } ||= slurp("$db/structure/$r->{digests}{$file}");
-        for my $c (qw( statement branch condition subroutine pod )) {
-          my $n = $r->{count}{$file}{$c} || [];
-          for my $i (0 .. $#$n) {
-            my $line = $st->{$c}[$i];
-            # an entry for each copy of a closure that there was at the end
-            my $copies = $c eq "subroutine" && ($line->[1] // "") eq "__ANON__";
-            $line = $line->[0] if ref $line;
-            my @got = ref $n->[$i] ? @{ $n->[$i] } : $n->[$i];
-            for my $j (grep $got[$_], 0 .. $#got) {
-              $t->{"$file:$line $c" . (@got > 1 ? " $j" : "")}
-                += $Counts ? $got[$j] : 1;
-              $t->{"$file:$line $c"} = 1 if $copies;
-            }
-          }
-        }
+        add_counts($t, $file, $_, $st->{$_}, $r->{count}{$file}{$_} || [])
+          for qw( statement branch condition subroutine pod );
       }
     }
   }
   \%tests
+}
+
+# To $t, what a run counted of a criterion $c, whose items the structure has
+sub add_counts {
+  my ($t, $file, $c, $items, $n) = @_;
+  for my $i (0 .. $#$n) {
+    my $line = $items->[$i];
+    # an entry for each copy of a closure that there was at the end
+    my $copies = $c eq "subroutine" && ($line->[1] // "") eq "__ANON__";
+    $line = $line->[0] if ref $line;
+    my @got = ref $n->[$i] ? @{ $n->[$i] } : $n->[$i];
+    for my $j (grep $got[$_], 0 .. $#got) {
+      $t->{"$file:$line $c" . (@got > 1 ? " $j" : "")} += $Counts ? $got[$j] : 1;
+      $t->{"$file:$line $c"} = 1 if $copies;
+    }
+  }
 }
 
 # All tests' as if they were one's, to see whether anything got lost in

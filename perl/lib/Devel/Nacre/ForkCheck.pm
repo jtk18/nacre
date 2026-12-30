@@ -28,13 +28,14 @@ package Devel::Nacre::ForkCheck;
 # The last if the add-on leaves _report alone, as Accel does with versions of
 # B::Deparse it doesn't know: then there is nothing to compare.
 
-BEGIN {
-  require Cwd;
-  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
-}
-
 use strict;
 use warnings;
+
+BEGIN {
+  require Cwd;
+  no warnings "once";
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
 use B ();
 use File::Copy ();
 use File::Path ();
@@ -79,7 +80,7 @@ sub closed_over {
 }
 
 sub _slurp {
-  open my $f, "<", $_[0] or return undef;
+  open my $f, "<", $_[0] or return undef;  ## no critic (ProhibitExplicitReturnUndef) - one for each in a map
   local $/;
   scalar <$f>;
 }
@@ -110,7 +111,7 @@ sub _new_run {
 # data, not the bytes. Not JSON (another DB format): the bytes.
 sub _canon {
   my ($path) = @_;
-  my $raw = _slurp($path) // return undef;
+  my $raw = _slurp($path) // return undef;  ## no critic (ProhibitExplicitReturnUndef) - one for each in a map
   require JSON::PP;
   my $data = eval { JSON::PP::decode_json($raw) } or return $raw;
   JSON::PP->new->canonical->encode($data);

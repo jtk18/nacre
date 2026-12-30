@@ -24,11 +24,11 @@ sub names {
 
 sub text {
   my ($file) = @_;
-  open my $fh, "<", $file or return undef;
+  open my $fh, "<", $file or return undef;  ## no critic (ProhibitExplicitReturnUndef) - one for each in a map
   local $/;
   my $d = $json->decode(<$fh>);
   # merging creates this in runs that loaded no covered file
-  $_ and $_->{digests} ||= {} for values %{ $d->{runs} || {} };
+  $_->{digests} ||= {} for grep { $_ } values %{ $d->{runs} || {} };
   $json->encode(strings($d))
 }
 

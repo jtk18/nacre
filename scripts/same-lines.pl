@@ -28,6 +28,25 @@ die "usage: $0 solo_db batch_db [solo.json batch.json]\n" unless defined $B && (
 my $json = JSON::PP->new->canonical;
 sub slurp { local $/; open my $f, "<", $_[0] or die "$_[0]: $!"; my $d = <$f>; $d }
 
+# "what#outcome" for each that ran
+sub outcomes {
+  my ($crit, $items, $counts) = @_;
+  return unless $items && $counts;
+  my @ran;
+  for my $i (0 .. $#$items) {
+    my $c = $counts->[$i];
+    my $item = $items->[$i];
+    my $what = !ref $item ? $item
+      : ref $item eq "ARRAY" && ref $item->[1] ? $item->[0]
+      : $json->encode($item);
+    my @c = ref $c ? @$c : ($c);
+    # a condition's 0 and 5 are state, not outcomes
+    my @out = $crit eq "condition" ? grep { $_ >= 1 && $_ <= 4 } 0 .. $#c : 0 .. $#c;
+    push @ran, map { "$what#$_" } grep { $c[$_] } @out;
+  }
+  @ran
+}
+
 # test => { ran => { "digest crit what#outcome" => file }, loaded => [files] }. A test that forks has a run for each
 # process; together they are what it ran.
 sub tests {
@@ -45,19 +64,7 @@ sub tests {
         my $digest = $run->{digests}{$file} or next;
         my $st = $structure{$digest} //= decode_json(slurp("$db/structure/$digest"));
         for my $crit (qw( statement branch condition subroutine )) {
-          my ($items, $counts) = ($st->{$crit}, $run->{count}{$file}{$crit});
-          next unless $items && $counts;
-          for my $i (0 .. $#$items) {
-            my $c = $counts->[$i];
-            my $item = $items->[$i];
-            my $what = !ref $item ? $item
-              : ref $item eq "ARRAY" && ref $item->[1] ? $item->[0]
-              : $json->encode($item);
-            my @c = ref $c ? @$c : ($c);
-            # a condition's 0 and 5 are state, not outcomes
-            my @out = $crit eq "condition" ? grep { $_ >= 1 && $_ <= 4 } 0 .. $#c : 0 .. $#c;
-            $hit{$test}{"$digest $crit $what#$_"} = $file for grep { $c[$_] } @out;
-          }
+          $hit{$test}{"$digest $crit $_"} = $file for outcomes($crit, $st->{$crit}, $run->{count}{$file}{$crit});
         }
       }
     }
