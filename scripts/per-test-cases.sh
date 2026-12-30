@@ -215,6 +215,18 @@ EOF
   "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry -v --db closure t >out 2>&1 || fail "a mock that a closure held stayed in place"
 fi
 
+# A test that skips itself after another test of its batch is run again on its
+# own, and only that run counts, as for a test that fails in its batch.
+rm -rf t; mkdir t
+printf 'package Skip;\nsub f { 1 }\nsub g { 2 }\n1;\n' >lib/Skip.pm
+t a <<<'use Test::More tests => 1; use Skip; ok Skip::f();'
+t b <<<'use Test::More; plan skip_all => "Skip is loaded" if Skip->can("f"); require Skip; is Skip::g(), 2; done_testing;'
+t c <<<'use Test::More tests => 1; ok 1;'
+rm -rf alone skips
+"$NACRE" test -l -j2 --per-test-runs --db alone t >out 2>&1 || fail "the skips, on their own"
+"$NACRE" test -l -j1 --batch 99 --per-test-runs -v --db skips t >out 2>&1 || fail "the skips, batched"
+same alone skips >out || fail "the batch run of a test that skipped itself and ran again counts"
+
 # All tests together have what a batch without --per-test-runs has. No
 # condition may have more outcomes, or fewer, for a test that did not run it.
 # (Every process here has several tests, so none has conditions written by a

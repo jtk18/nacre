@@ -1483,6 +1483,7 @@ pub fn run(
             // What a test before it left can be why a test skips itself, and
             // a skip is no failure: see what it does on its own.
             if retrying && r.skipped.is_some() && r.ok() && job.tests.first() != Some(&r.test) {
+                superseded.push((r.process, r.test.clone()));
                 retry.push((r.test, false));
                 continue;
             }
