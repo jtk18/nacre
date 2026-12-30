@@ -261,6 +261,23 @@ eval { @LoopA::ISA = "LoopB" };
 ok 1;
 EOF
 pair loop
+
+# A test that asks for nothing when the class is there, though on its own it
+# loads it, and what that loads. And a require in a file with a quote in its
+# name.
+rm -rf t; mkdir t
+printf 'package UTop;\nuse BUtil;\nour $L = do { my $x = 1; $x + 1 };\nsub f {\n  return $L;\n}\n1;\n' >lib/UTop.pm
+printf 'package UKid;\nuse UTop;\nour @ISA = "UTop";\nsub g {\n  return 1;\n}\n1;\n' >lib/UKid.pm
+printf 'require UTop;\n1;\n' >'lib/a"quote.pl'
+for i in a b c; do t $i <<<'use Test::More tests => 1; UKid->can("g") or require UKid; is(UKid->g, 1);'; done
+for i in d e; do t $i <<<'use Test::More tests => 1; require q{a"quote.pl}; is(UTop->f, 2);'; done
+t f <<<'use Test::More tests => 1; ok 1;'
+pair unasked
+
+# Switched off, it is a batch like any other, and it can log its times.
+NACRE_PER_TEST=0 "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db off t >out 2>&1 || fail "NACRE_PER_TEST=0"
+NACRE_PER_TEST_STATS=$PWD/stats "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db stats.db t >out 2>&1 || fail "NACRE_PER_TEST_STATS"
+grep -q '^per-test .*: tests [1-9]' stats || fail "no statistics"
 printf 'package BHook;\nuse BKid2;\nsub before_test { }\n1;\n' >lib/BHook.pm
 pair hook --mux-hook BHook
 

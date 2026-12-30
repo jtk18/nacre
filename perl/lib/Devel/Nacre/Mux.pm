@@ -247,6 +247,13 @@ sub _clash {
   undef
 }
 
+# The sub of a symbol table's entry. Perl keeps one that nothing has called
+# yet as a reference to its code, without a glob.
+sub _code_in {
+  my ($entry) = @_;
+  ref \$entry eq "GLOB" ? *{$entry}{CODE} : ref $entry eq "CODE" ? $entry : undef
+}
+
 # Whether a package that came into being during a test belongs to the
 # test (and is deleted after it): 1 if one of its subs was compiled from a
 # file that isn't a loaded module (the test, or a file it ran with `do`);
@@ -264,8 +271,8 @@ sub _from_test_side {
   for my $k (keys %$tab) {
     next if $k =~ /::\z/;
     my $g = $tab->{$k};
-    next unless ref \$g eq "GLOB" && defined *{$g}{CODE};
-    my $cv = B::svref_2object(*{$g}{CODE});
+    my $code = _code_in($g) or next;
+    my $cv = B::svref_2object($code);
     my $f  = $cv->FILE;
     next if !defined $f || $f eq "" || $f =~ /\A\(eval/;
     if ($modules->{$f} || $f !~ /\.(?:t|pl|pm)\z/i) {
@@ -373,8 +380,8 @@ sub _others_code {
     for my $k ($pkg eq "main" ? @$main_names : keys %$tab) {
       next if $k =~ /::\z/;
       my $g = $tab->{$k};
-      next unless ref \$g eq "GLOB" && defined *{$g}{CODE};
-      my $cv = B::svref_2object(*{$g}{CODE});
+      my $code = _code_in($g) or next;
+      my $cv = B::svref_2object($code);
       next if ref $cv->ROOT eq "B::NULL" || $cv->CvFLAGS & B::CVf_CLONED();
       my $f = $cv->FILE;
       next if !defined $f || $test->{$f} || !(-f $f || -f "$test->{cwd}/$f");
@@ -754,6 +761,16 @@ sub _reset_template_test {
   ($Template::Test::EXTRA, $Template::Test::NO_FLUSH, $Template::Test::PRESERVE) = (0, 0, 0);
 }
 
+# Is this one of Template::Test's? Its END block says of a test that has
+# nothing to do with it, after one that loaded it, that it was skipped.
+sub _uses_template_test {
+  my ($src) = @_;
+  return 0 unless $INC{"Template/Test.pm"} && defined &Template::Test::ok;
+  my $v = eval { _pad_vars(\&Template::Test::ok) } || {};
+  my $held = $v->{'@results'};
+  $src =~ /\bTemplate::Test\b/ || ref $held ne "ARRAY" || @$held > 0
+}
+
 # A test that never declares its plan relies on Template::Test's END block to
 # print the plan and results: do now, for this test, what that block would do
 # at the end of its process.
@@ -883,7 +900,7 @@ sub _run_one {
     };
     }
     # (before the modules that this test did not ask for are back)
-    my $template_test = $INC{"Template/Test.pm"};
+    my $template_test = _uses_template_test($src);
     if ($$ == $Pid) {
       _tell("test_ran");
       my @names = grep !$main_before{$_}, _main_names();
