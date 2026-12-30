@@ -1,0 +1,29 @@
+# The rules for nacre's Perl: `perlcritic perl/lib scripts packaging`.
+# Everything of the highest severity, and a few others that find real trouble.
+# An exception is marked where it is, `## no critic (Policy)`, and says why.
+severity = 5
+verbose  = %f:%l: %m (%p)\n
+
+# Symbol tables are what this code works on
+[TestingAndDebugging::ProhibitNoStrict]
+allow = refs
+
+# A sub that does too much
+[Subroutines::ProhibitExcessComplexity]
+severity = 5
+max_mccabe = 20
+
+[ControlStructures::ProhibitDeepNests]
+severity = 5
+
+[TestingAndDebugging::RequireUseWarnings]
+severity = 5
+
+[Subroutines::ProhibitUnusedPrivateSubroutines]
+severity = 5
+
+[ValuesAndExpressions::ProhibitMixedBooleanOperators]
+severity = 5
+
+[ErrorHandling::RequireCheckingReturnValueOfEval]
+severity = 5

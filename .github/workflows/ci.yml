@@ -29,11 +29,28 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  # The rules are in .perlcriticrc
+  perlcritic:
+    name: perlcritic
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shogo82148/actions-setup-perl@v1
+        id: perl
+        with:
+          perl-version: "5.38"
+      - uses: actions/cache@v6
+        with:
+          path: ~/perl5
+          key: perlcritic-1.156-${{ steps.perl.outputs.perl-hash }}
+      - run: cpanm -n --quiet -L ~/perl5 Perl::Critic@1.156
+      - run: perl -I ~/perl5/lib/perl5 ~/perl5/bin/perlcritic perl/lib scripts packaging
+
   # nacre must produce exactly what `cover` produces: run the convoluted
   # fixture distribution through every scenario in scripts/fixtures.sh and
   # compare cover.json, stdout and every report they both write.
   parity:
-    name: Same as cover (perl ${{ matrix.perl }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
+    name: Same as cover (perl ${{ matrix.perl }}${{ matrix.threads && ' with threads' || '' }}, Devel::Cover ${{ matrix.dc }}, ${{ matrix.json }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -45,25 +62,29 @@ jobs:
           - { os: ubuntu-24.04, perl: "5.38", dc: "1.52", json: JSON::XS }
           - { os: ubuntu-24.04, perl: "5.34", dc: "1.51", json: JSON::XS }
           - { os: ubuntu-24.04, perl: "5.44", dc: "1.52", json: Cpanel::JSON::XS }
+          # Debian's and Red Hat's perls have threads. Copying Devel::Cover's
+          # counts by hand crashed there, and only there.
+          - { os: ubuntu-24.04, perl: "5.34", dc: "1.51", json: JSON::XS, threads: true }
     steps:
       - uses: actions/checkout@v7
       - uses: shogo82148/actions-setup-perl@v1
         id: perl
         with:
           perl-version: ${{ matrix.perl }}
+          multi-thread: ${{ matrix.threads || false }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache Perl modules
         uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template-mb-podcov-nowarn-carp-mockmodule-ctxreturn-testexc-moose-moo
+          key: perl5-${{ matrix.os }}-${{ steps.perl.outputs.perl-hash }}-dc${{ matrix.dc }}-sonar0.7-sereal-template-mb-podcov-nowarn-carp-mockmodule-ctxreturn-testexc-moose-moo-carpalways-mojo-dancer2-typetiny
       - name: Install Devel::Cover ${{ matrix.dc }}
         run: |
           cpanm -n --quiet -L ~/perl5 \
             Devel::Cover@${{ matrix.dc }} Devel::Cover::Report::SonarGeneric@0.7 Sereal Template Module::Build \
             Pod::Coverage Test::NoWarnings Carp::Always Test::MockModule Contextual::Return \
-            Test::Exception Moose Moo
+            Test::Exception Moose Moo Mojolicious Dancer2 Type::Tiny
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
           echo "$HOME/perl5/bin" >> "$GITHUB_PATH"
       - name: Choose the JSON backend
@@ -80,6 +101,8 @@ jobs:
       - run: scripts/fixtures.sh
       - name: Batches report what ran
         run: scripts/batches.sh
+      - name: A test gives in a batch what it gives on its own
+        run: NACRE_ALL_CASES=1 scripts/mux-cases.pl
       - name: Per-test runs are those of a process per test
         run: |
           scripts/per-test-runs.sh
@@ -94,7 +117,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fixture-compare-${{ matrix.os }}-perl${{ matrix.perl }}-dc${{ matrix.dc }}-${{ matrix.json == 'JSON::XS' && 'jsonxs' || 'cpanel' }}
+          name: fixture-compare-${{ matrix.os }}-perl${{ matrix.perl }}-dc${{ matrix.dc }}-${{ matrix.json == 'JSON::XS' && 'jsonxs' || 'cpanel' }}${{ matrix.threads && '-threads' || '' }}
           path: |
             corpus/fixtures/*/compare
             corpus/xs
