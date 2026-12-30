@@ -54,6 +54,14 @@ sub run {
   ($text, $? & 127 ? 128 + ($? & 127) : $? >> 8)
 }
 
+# perl adds these to an error that ends it. `do` and `eval` don't, except that
+# from 5.38 on `do` adds the first.
+sub without_what_perl_adds {
+  my ($text) = @_;
+  $text =~ s/^(?:Execution of \S+ aborted due to compilation errors|END failed--call queue aborted)\.\n//mg;
+  $text
+}
+
 my @perl = ($^X, "-I$root/perl/lib", "-Ilib");
 
 # The same for each test of a batch, and which ended their process and why
@@ -87,7 +95,7 @@ sub batched {
     $first = defined $last ? $last + 1 : @files;
   }
   # `do` is given ./t/a.t
-  $_->{text} =~ s{(?<= at )\./(?=t/)}{}g for grep defined, @got;
+  $_->{text} = without_what_perl_adds($_->{text} =~ s{(?<= at )\./(?=t/)}{}gr) for grep defined, @got;
   (\@got, \@ends, $after)
 }
 
@@ -119,9 +127,7 @@ for my $c (@cases) {
   for my $file (@files) {
     # stdout and stderr in the order of the prints, as in a batch
     my ($text, $status) = run(@perl, "-I$flush", "-MNacreFlush", $file);
-    # what perl adds, and `do` or `eval` does not
-    $text =~ s/^(?:Execution of \S+ aborted due to compilation errors|END failed--call queue aborted)\.\n//mg;
-    push @alone, { text => $text, status => $status };
+    push @alone, { text => without_what_perl_adds($text), status => $status };
   }
   my ($batch, $ends, $after) = batched(@files);
 
