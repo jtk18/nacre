@@ -300,8 +300,9 @@ pub struct TestOptions {
     pub timeout: Option<Duration>,
     /// Module for Devel::Nacre::Mux's before_test/after_test calls.
     pub mux_hook: Option<String>,
-    /// Rerun each test that fails in a batch in a process of its own, and
-    /// take that result (see [`TestResult::batch_failed`]).
+    /// Rerun each test that fails in a batch, or skips itself after another
+    /// test, in a process of its own, and take that result (see
+    /// [`TestResult::batch_failed`]).
     pub retry_alone: bool,
     /// Directory the tests run in.
     pub dir: PathBuf,
@@ -1432,6 +1433,12 @@ pub fn run(
     let retrying = opts.retry_alone && opts.batch > 1;
     let mut take = |job: &Job, batch: Vec<TestResult>, results: &mut Vec<TestResult>| {
         for r in batch {
+            // What a test before it left can be why a test skips itself, and
+            // a skip is no failure: see what it does on its own.
+            if retrying && r.skipped.is_some() && r.ok() && job.tests.first() != Some(&r.test) {
+                retry.push((r.test, false));
+                continue;
+            }
             if retrying && job.tests.len() > 1 && !r.ok() {
                 if r.opaque {
                     retry.extend(job.tests.iter().map(|t| (t.clone(), false)));

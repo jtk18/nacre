@@ -486,4 +486,20 @@ EOF
   done
   diff totals.1 totals.8 || { cat out; echo "batches: FAILED (a sub that a test mocked is counted twice)"; exit 1; }
 fi
+
+# A test that skips itself because of a test before it is run on its own, as
+# one that fails is. And what Moo made of main is not the next test's.
+rm -rf "$WORK/skips"; mkdir -p "$WORK/skips/lib" "$WORK/skips/t"; cd "$WORK/skips"
+printf 'package Once;\nsub f { 1 }\n1;\n' >lib/Once.pm
+printf 'use Test::More; use Once; ok(Once::f()); done_testing;\n' >t/a.t
+printf 'use Test::More; plan skip_all => "Once is loaded" if Once->can("f"); ok 1; done_testing;\n' >t/b.t
+cp t/a.t t/c.t; cp t/a.t t/d.t
+"$NACRE" test -l -j1 --batch 99 --no-cover -v t >out 2>&1 || { cat out; exit 1; }
+if grep -q "Once is loaded" out; then cat out; echo "batches: FAILED (a test skipped itself in a batch only)"; exit 1; fi
+if perl -MMoo -e1 2>/dev/null; then
+  printf 'use Test::More; use Moo::Role; ok 1; done_testing;\n' >t/a.t
+  printf 'use Test::More; use Moo; has x => (is => "ro"); is(main->new(x => 3)->x, 3); done_testing;\n' >t/b.t
+  printf 'use Test::More; ok 1; done_testing;\n' >t/c.t; cp t/c.t t/d.t
+  "$NACRE" test -l -j1 --batch 99 --no-retry --no-cover -v t >out 2>&1 || { cat out; echo "batches: FAILED (Moo in main)"; exit 1; }
+fi
 echo "batches: ok"

@@ -685,6 +685,13 @@ sub _reset_frameworks {
     # servers, connections and timers a test left on the shared loop
     eval { Mojo::IOLoop->reset; 1 };
   }
+  {
+    # What `use Moo` or `use Moo::Role` in a test's own package made of it: the
+    # next test may make a class of main where this one had a role, or skip
+    # itself as it can't load Moo there.
+    no warnings "once";
+    delete @$_{ "main", @gone } for \(%Role::Tiny::INFO, %Role::Tiny::APPLIED_TO, %Moo::Role::INFO, %Moo::MAKERS);
+  }
   if ($INC{"Dancer2.pm"} && ref $Dancer2::runner) {
     # Dancer2 keeps the apps of the process by name, and gives the next
     # `package App; use Dancer2;` the first one's. Those of modules stay.
