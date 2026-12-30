@@ -232,6 +232,19 @@ These are reproduced unless noted, so output stays identical.
    but once: `Devel::Nacre::Cover` loads Devel::Cover and nacre's add-ons
    with a single `-M`.
 
+21. **With threads, Devel::Cover's hashes don't own their keys.** In a perl
+   built with threads, the counts are in hashes whose keys are not shared
+   strings, and perl 5.34 gets the strings wrong that `keys` or a copy of
+   such a hash gives. `Devel::Nacre::PerTest` copies the counts at the end of
+   each test, so it does that with Storable, whose copy is safe. Without it,
+   processes crashed.
+
+22. **END blocks compiled late are not reported.** Devel::Cover looks for them
+   when the first of its own END blocks runs. Those compiled after it put
+   that in its place have run by then and are gone, such as those of modules
+   loaded at run time. In a batch that is all of them, so
+   `Devel::Nacre::PerTest` holds on to those of the suite's modules.
+
 ## How it's verified
 
 `scripts/compare.sh <src> <pristine db>` runs `cover ARGS` and

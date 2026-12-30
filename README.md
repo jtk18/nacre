@@ -154,6 +154,9 @@ nacre test -b t/                 # after `perl Makefile.PL && make`
 # Several test files per perl process, with retries and isolation lists
 nacre test -l --batch 50 --timeout 600 --isolation isolation.txt t/
 
+# Batches, but with a coverage run for each test: what it ran and what it loaded
+nacre test -l --batch 50 --per-test-runs t/
+
 # Report on a database Devel::Cover already wrote (run from the dist dir)
 nacre report                     # summary table, same as `cover`
 nacre report --json              # also cover_db/cover.json, as `cover -report json`
@@ -242,7 +245,7 @@ For `cover`'s own pages, use `--report html-classic`.
 - [docs/TESTED-SUITES.md](docs/TESTED-SUITES.md): the CPAN suites nacre has
   been run on, with versions, sources and results.
 - [docs/LARGE-SUITES.md](docs/LARGE-SUITES.md): batching, tests that
-  interfere with each other, isolation lists, plugging in your own
+  interfere with each other, a coverage run for each test of a batch, isolation lists, plugging in your own
   multiplexer, and the comparison run.
 - [docs/SONARQUBE.md](docs/SONARQUBE.md): the SonarQube output, and nine
   reasons its numbers differ from Devel::Cover's.

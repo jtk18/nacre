@@ -22,7 +22,7 @@ cargo build --release
 
 CI tests Devel::Cover 1.51 and 1.52, perl 5.34, 5.38 and 5.44, and both
 JSON::MaybeXS backends: Cpanel::JSON::XS, which a fresh install picks, and
-JSON::XS. To try the JSON::XS backend
+JSON::XS. One of the 5.34s is built with threads. To try the JSON::XS backend
 locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 
 ## Checks
@@ -34,6 +34,9 @@ locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 | `scripts/fixtures.sh` | `cover` vs nacre on the fixture distribution, 20 comparisons | about a minute |
 | `scripts/xs.sh` | `cover -test` vs `nacre cover -test` on a distribution with XS code, gcov included | seconds |
 | `scripts/batches.sh` | batches report what ran, and give the verdicts of a process per test | seconds |
+| `scripts/mux-cases.pl` | a test prints and exits in a batch as it does on its own: a small suite for each thing that is put back between tests. Skips those whose modules aren't installed | seconds |
+| `scripts/per-test-cases.sh` | `--per-test-runs` on small suites with awkward ways of loading code | seconds |
+| `perlcritic perl/lib scripts packaging` | the Perl code, by the rules in `.perlcriticrc` (needs Perl::Critic; CI enforces it) | seconds |
 | `scripts/per-test-runs.sh` | `--per-test-runs`: what each batched test ran and loaded, against a process per test | seconds |
 | `make corpus` | download 16 pinned CPAN distributions, install their test dependencies into `corpus/local`, and collect Devel::Cover data for each | about 3 minutes on 16 cores, once |
 | `make compare` | the fixtures, then `cover` vs nacre on every corpus distribution | a few minutes |
@@ -41,9 +44,9 @@ locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 | `make accel-check` | the accelerator's exactness, checked in every test process | about 15 minutes |
 | `make profile` | where Devel::Cover's collection time goes | slow |
 
-CI runs `cargo test`, clippy, fmt, `scripts/fixtures.sh`, `scripts/batches.sh`,
-`scripts/per-test-runs.sh` and `scripts/xs.sh` on every push
-and pull request. The corpus comparison runs weekly and on demand
+CI runs `cargo test`, clippy, fmt, perlcritic and all the scripts above, from
+`scripts/fixtures.sh` to `scripts/per-test-runs.sh`, on every push and pull
+request. The corpus comparison runs weekly and on demand
 (`.github/workflows/corpus.yml`).
 
 What `scripts/compare.sh` requires to call two outputs the same is described
