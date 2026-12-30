@@ -54,13 +54,14 @@ package Devel::Nacre::PerTest;
 # switch it off, and NACRE_PER_TEST_STATS=FILE to add a line to FILE for each
 # batch with where its time went.
 
-BEGIN {
-  require Cwd;
-  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
-}
-
 use strict;
 use warnings;
+
+BEGIN {
+  require Cwd;
+  no warnings "once";
+  $Devel::Cover::Files{$_} = 0 for grep defined, __FILE__, Cwd::abs_path(__FILE__);
+}
 
 our $VERSION = "0.01";
 
@@ -270,7 +271,7 @@ sub _real {
   if (defined $file && $pkg =~ /\A\w+(?:::\w+)*\z/ && $file !~ /["\n]/) {
     local ($@, $SIG{__DIE__});
     my ($src) = qq{package $pkg;\n#line $line "$file"\nsub { CORE::require(\$_[0]) }} =~ /\A(.*)\z/s;
-    $code = eval $src;
+    $code = eval $src;  ## no critic (ProhibitStringyEval) - #line takes no variable
   }
   $code || sub { CORE::require($_[0]) }
 }
@@ -406,10 +407,7 @@ sub _require {
   return _real()->($file) unless _is_file($file);
   _note($file);
   return CORE::require($file) if exists $INC{$file};
-  # a test library that Mux took out of %INC, for its hook to turn on
-  # Test::NoWarnings again: perl loads nothing, as if it were in %INC
-  return CORE::require($file) if $Loaded{$file} && Devel::Nacre::Mux->can("library_hook_answers")
-    && Devel::Nacre::Mux::library_hook_answers($file);
+  return CORE::require($file) if _library_is_back($file);
   # Only what loading a covered file runs is worth counting; the rest only
   # says what it loads.
   return _load($file) unless _covered($file);
@@ -425,18 +423,30 @@ sub _require {
   pop @Loading;
   # a file that is loaded again replaces subs, and adds none to its package
   %Stash_size = () if $Loaded{$file};
-  _keep() if $ok && !@Loading && $Current;
-  _wrap_loader($file) if $ok && $Loaders{$file};
-  if ($ok) {
-    my $ran = _delta($before, _counts());
-    _subtract($ran, $Loaded{$_}{ran}) for grep { ($Loaded{$_}{by} // "") eq $file } keys %Loaded;
-    $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
-    _hold_ends();
-    (my $pkg = $file) =~ s{/}{::}g;
-    _loads($file, grep { $_ ne $file } _parents($pkg)) if $pkg =~ s/\.pm\z//;
-  }
   _rethrow($err) unless $ok;
+  _has_loaded($file, $before);
   $r
+}
+
+# A test library that Mux took out of %INC, for its hook to turn on
+# Test::NoWarnings again: perl loads nothing, as if it were in %INC.
+sub _library_is_back {
+  my ($file) = @_;
+  $Loaded{$file} && Devel::Nacre::Mux->can("library_hook_answers") && Devel::Nacre::Mux::library_hook_answers($file)
+}
+
+# A covered file has loaded: note what ran since the counts were $before, less
+# what the files that it loaded did.
+sub _has_loaded {
+  my ($file, $before) = @_;
+  _keep() if !@Loading && $Current;
+  _wrap_loader($file) if $Loaders{$file};
+  my $ran = _delta($before, _counts());
+  _subtract($ran, $Loaded{$_}{ran}) for grep { ($Loaded{$_}{by} // "") eq $file } keys %Loaded;
+  $Loaded{$file} = { ran => $ran, test => $Current, by => $Loading[-1] // "" };
+  _hold_ends();
+  (my $pkg = $file) =~ s{/}{::}g;
+  _loads($file, grep { $_ ne $file } _parents($pkg)) if $pkg =~ s/\.pm\z//;
 }
 
 # The files that requiring these loads, or loaded when it was first done.
@@ -611,40 +621,55 @@ sub _runs {
   my ($id, $process) = @_;
   my %runs;
   my ($time, $pid) = split /\./, $id;
-  my $files = $process->{count} || {};
   for my $t (@Tests) {
-    my $self   = Devel::Cover::normalised_file($t->{test});
-    my %loaded = map { $_ => 1 } @{ $t->{loaded} }, grep { $_ ne $self && $files->{$_} } keys %{ $t->{ran} || {} };
-    my %run = (%$process, run => $t->{test}, start => $t->{start}, finish => $t->{finish}, loaded => [ sort keys %loaded ]);
-    my ($count, $vec, $own) = ({}, {}, $t->{count} || {});
-    for my $file (grep { $t->{files}{$_} || $t->{ran}{$_} } keys %$files) {
-      my ($all, $mine) = ($files->{$file}, $own->{$file} || {});
-      for my $crit (keys %$all) {
-        if ($crit eq "statement" || $crit eq "subroutine") {
-          my $n = @{ $all->{$crit} };
-          $count->{$file}{$crit} = [ map { $mine->{$crit}[$_] || 0 } 0 .. $n - 1 ];
-          my $v = "";
-          vec($v, $_, 1) = $count->{$file}{$crit}[$_] ? 1 : 0 for 0 .. $n - 1;
-          $vec->{$file}{$crit} = { vec => $v, size => $n };
-        } elsif ($crit eq "time") {
-          $count->{$file}{time} = $mine->{time} if $mine->{time};
-        } elsif ($crit eq "pod") {
-          $count->{$file}{pod} = $all->{pod};
-          $vec->{$file}{pod}   = $process->{vec}{$file}{pod} if $process->{vec}{$file}{pod};
-        } else {
-          $count->{$file}{$crit} = $mine->{$crit} if $mine->{$crit};
-          $vec->{$file}{$crit}   = $t->{vec}{$file}{$crit} if $t->{vec}{$file}{$crit};
-        }
-      }
-    }
-    $run{count}   = $count;
-    $run{vec}     = $vec;
-    $run{digests} = { map { $_ => $process->{digests}{$_} } grep { exists $process->{digests}{$_} } keys %$count };
     my $name;
     do { $name = sprintf "%s.%s.%05d", $time, $pid, rand 2**16 } while $runs{$name};
-    $runs{$name} = \%run;
+    $runs{$name} = _run_of($t, $process);
   }
   \%runs
+}
+
+# One test's run, made of the process's.
+sub _run_of {
+  my ($t, $process) = @_;
+  my $files  = $process->{count} || {};
+  my $self   = Devel::Cover::normalised_file($t->{test});
+  my %loaded = map { $_ => 1 } @{ $t->{loaded} }, grep { $_ ne $self && $files->{$_} } keys %{ $t->{ran} || {} };
+  my (%count, %vec);
+  for my $file (grep { $t->{files}{$_} || $t->{ran}{$_} } keys %$files) {
+    for my $crit (keys %{ $files->{$file} }) {
+      my ($count, $vec) = _criterion_of($t, $process, $file, $crit);
+      $count{$file}{$crit} = $count if $count;
+      $vec{$file}{$crit}   = $vec   if $vec;
+    }
+  }
+  +{
+    %$process,
+    run     => $t->{test},
+    start   => $t->{start},
+    finish  => $t->{finish},
+    loaded  => [ sort keys %loaded ],
+    count   => \%count,
+    vec     => \%vec,
+    digests => { map { $_ => $process->{digests}{$_} } grep { exists $process->{digests}{$_} } keys %count },
+  }
+}
+
+# A test's counts of a file by one criterion, and their packed form.
+sub _criterion_of {
+  my ($t, $process, $file, $crit) = @_;
+  my $all  = $process->{count}{$file}{$crit};
+  my $mine = $t->{count}{$file}{$crit};
+  if ($crit eq "statement" || $crit eq "subroutine") {
+    # (only those that ran were replayed)
+    my @count = map { $mine->[$_] || 0 } 0 .. $#$all;
+    my $v = "";
+    vec($v, $_, 1) = $count[$_] ? 1 : 0 for 0 .. $#count;
+    return (\@count, { vec => $v, size => scalar @count });
+  }
+  return $mine if $crit eq "time";
+  return ($all, $process->{vec}{$file}{pod}) if $crit eq "pod";
+  ($mine, $t->{vec}{$file}{$crit})
 }
 
 sub import {
@@ -665,6 +690,15 @@ sub import {
   push @Devel::Nacre::Mux::Hooks, __PACKAGE__;
   %Preloaded = map { $_ => 1 } keys %INC;
 
+  _wrap_add_count();
+  _wrap_add_cover($_) for @Criteria;
+  my $report = \&Devel::Cover::_report;
+  *Devel::Cover::_report = sub { _report($report, @_) };
+}
+
+# The numbers that the structure gives, for a replay to get them again.
+sub _wrap_add_count {
+  no warnings "redefine";
   my $add_count = \&Devel::Cover::DB::Structure::add_count;
   *Devel::Cover::DB::Structure::add_count = sub {
     my (undef, $criterion) = @_;
@@ -673,85 +707,97 @@ sub import {
     $Last{$criterion} = [@r];
     wantarray ? @r : $r[0]
   };
+}
 
-  for my $crit (@Criteria) {
-    my $name = "Devel::Cover::add_${crit}_cover";
-    no strict "refs";
-    my $add = \&$name;
-    # Statements and subs need replaying only for the tests that ran them;
-    # a branch's or a condition's counts have a shape, made in the call.
-    my $some = $crit eq "statement" || $crit eq "subroutine";
-    *$name = sub {
-      if (@Tests && !$some && !$Replaying) {
-        my @args = @_;
-        _spelling($crit eq "branch" ? $args[2] : @args[ 2, 3 ]);
-        @_ = @args;
-      }
-      $add->(@_);
-      return if $Replaying || !@Tests;
-      my $key = $some && Devel::Cover::get_key($_[0]);
-      local $Replaying = 1;
-      for my $t (@Tests) {
-        next if $some
-          && !exists $t->{coverage}{statement}{$key}
-          && !exists $t->{coverage}{time}{$key};
-        # code that ran was loaded, whether or not that was seen
-        $t->{ran}{$Devel::Cover::File} = 1 if $some && (!$t->{own} || $t->{own}{$key});
-        _replay($t, $add, @_);
-      }
-      return;
-    };
-  }
-
-  my $report = \&Devel::Cover::_report;
-  *Devel::Cover::_report = sub {
-    # A child that a test forked writes that test's run alone.
-    if (defined $Pid && $$ != $Pid) {
-      @Tests = ();
-      undef $Before_ends;
+# add_*_cover: once for the process, then again for the tests.
+sub _wrap_add_cover {
+  my ($crit) = @_;
+  my $name = "Devel::Cover::add_${crit}_cover";
+  no strict "refs";
+  no warnings "redefine";
+  my $add = \&$name;
+  # Statements and subs need replaying only for the tests that ran them;
+  # a branch's or a condition's counts have a shape, made in the call.
+  my $some = $crit eq "statement" || $crit eq "subroutine";
+  *$name = sub {
+    if (@Tests && !$some && !$Replaying) {
+      my @args = @_;
+      _spelling($crit eq "branch" ? $args[2] : @args[ 2, 3 ]);
+      @_ = @args;
     }
-    _end_test();
-    _add_unasked();
-    _add_ends() if $Before_ends;
-    my $t0 = Time::HiRes::time();
-    my $runs;
-    if (@Tests) {
-      my $ends = Devel::Cover::get_ends();
-      delete @Ends{ map { $$_ } $ends->ARRAY } if $ends->isa("B::AV");
-      for my $code (values %Kept, values %Ends) {
-        my $cv = B::svref_2object($code);
-        $Cvs->{$cv} ||= $cv if Devel::Cover::check_file($cv);
-      }
-      $runs = \&_runs;
-    } else {
-      # a process of one test, or no batch at all
-      my $loaded = $Solo_loaded // _loaded($0, keys %INC);
-      $runs = sub {
-        my ($id, $process) = @_;
-        # %INC has no file that did not compile, but some of it ran
-        my $self  = Devel::Cover::normalised_file($0);
-        my $count = $process->{count} || {};
-        my %files = map { $_ => 1 } @$loaded,
-          grep { $_ ne $self && grep { $_ } @{ $count->{$_}{statement} || [] } } keys %$count;
-        +{ $id => { %$process, loaded => [ sort keys %files ] } }
-      };
+    $add->(@_);
+    return if $Replaying || !@Tests;
+    my $key = $some && Devel::Cover::get_key($_[0]);
+    local $Replaying = 1;
+    for my $t (@Tests) {
+      next if $some
+        && !exists $t->{coverage}{statement}{$key}
+        && !exists $t->{coverage}{time}{$key};
+      # code that ran was loaded, whether or not that was seen
+      $t->{ran}{$Devel::Cover::File} = 1 if $some && (!$t->{own} || $t->{own}{$key});
+      _replay($t, $add, @_);
     }
-    # the database that _report writes gets the runs in place of the process's
-    my $new = \&Devel::Cover::DB::new;
-    local *Devel::Cover::DB::new = sub {
-      my ($class, %args) = @_;
-      if (ref $args{runs} eq "HASH" && keys %{ $args{runs} } == 1) {
-        $args{runs} = $runs->(%{ $args{runs} });
-      }
-      $new->($class, %args)
-    };
-    my @r = $report->(@_);
-    if ($ENV{NACRE_PER_TEST_STATS} && @Tests) {
-      open my $log, ">>", $ENV{NACRE_PER_TEST_STATS} or die "$ENV{NACRE_PER_TEST_STATS}: $!";
-      printf $log "per-test %d: tests %d, counts %.2fs (%d), keep %.2fs, report %.2fs, keys %d\n", $$, scalar @Tests, $Secs{counts} // 0, $Secs{counts_n} // 0, $Keep_secs, Time::HiRes::time() - $t0, scalar keys %{ Devel::Cover::coverage(0)->{statement} || {} };
-    }
-    @r
+    return;
   };
+}
+
+# Devel::Cover's _report, for a database with the tests' runs.
+sub _report {
+  my ($report, @args) = @_;
+  # A child that a test forked writes that test's run alone.
+  if (defined $Pid && $$ != $Pid) {
+    @Tests = ();
+    undef $Before_ends;
+  }
+  _end_test();
+  _add_unasked();
+  _add_ends() if $Before_ends;
+  my $t0 = Time::HiRes::time();
+  _give_back_subs() if @Tests;
+  # a process of one test, or no batch at all, has one run
+  my $loaded = @Tests ? undef : $Solo_loaded // _loaded($0, keys %INC);
+  # the database that _report writes gets the runs in place of the process's
+  my $new = \&Devel::Cover::DB::new;
+  no warnings "redefine";
+  local *Devel::Cover::DB::new = sub {
+    my ($class, %db) = @_;
+    if (ref $db{runs} eq "HASH" && keys %{ $db{runs} } == 1) {
+      $db{runs} = @Tests ? _runs(%{ $db{runs} }) : _solo_run($loaded, %{ $db{runs} });
+    }
+    $new->($class, %db)
+  };
+  my @r = $report->(@args);
+  _log_times($t0) if $ENV{NACRE_PER_TEST_STATS} && @Tests;
+  @r
+}
+
+# Show Devel::Cover the subs that a test ran and that are no longer in place.
+sub _give_back_subs {
+  my $ends = Devel::Cover::get_ends();
+  delete @Ends{ map { $$_ } $ends->ARRAY } if $ends->isa("B::AV");
+  for my $code (values %Kept, values %Ends) {
+    my $cv = B::svref_2object($code);
+    $Cvs->{$cv} ||= $cv if Devel::Cover::check_file($cv);
+  }
+}
+
+# The process's own run, with the files that it loaded.
+sub _solo_run {
+  my ($loaded, $id, $process) = @_;
+  # %INC has no file that did not compile, but some of it ran
+  my $self  = Devel::Cover::normalised_file($0);
+  my $count = $process->{count} || {};
+  my %files = map { $_ => 1 } @$loaded,
+    grep { $_ ne $self && grep { $_ } @{ $count->{$_}{statement} || [] } } keys %$count;
+  +{ $id => { %$process, loaded => [ sort keys %files ] } }
+}
+
+sub _log_times {
+  my ($t0) = @_;
+  open my $log, ">>", $ENV{NACRE_PER_TEST_STATS} or die "$ENV{NACRE_PER_TEST_STATS}: $!";
+  printf $log "per-test %d: tests %d, counts %.2fs (%d), keep %.2fs, report %.2fs, keys %d\n", $$, scalar @Tests,
+    $Secs{counts} // 0, $Secs{counts_n} // 0, $Keep_secs, Time::HiRes::time() - $t0,
+    scalar keys %{ Devel::Cover::coverage(0)->{statement} || {} };
 }
 
 1
