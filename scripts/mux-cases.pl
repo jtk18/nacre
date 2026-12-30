@@ -60,6 +60,7 @@ my @perl = ($^X, "-I$root/perl/lib", "-Ilib");
 sub batched {
   my (@files) = @_;
   my (@got, @ends);
+  my $after = "";    # what a process says when its last test is over
   for (my $first = 0; $first < @files;) {
     my ($text, $status) = run(@perl, "-MDevel::Nacre::Mux", "-e", "Devel::Nacre::Mux::main()", @files[$first .. $#files]);
     my ($now, $last);
@@ -67,7 +68,8 @@ sub batched {
     for my $part (split /(# nacre-mux T [^\n]*\n)/, $text) {
       my ($what, $i, $rest) = $part =~ /\A# nacre-mux T (\w+) ?(\d*) ?(.*)\n\z/;
       if (!$what) {
-        $got[$now]{text} .= $part if defined $now;
+        if (defined $now) { $got[$now]{text} .= $part }
+        else              { $after .= $part }
       } elsif ($what eq "begin") {
         $now = $first + $i;
         $got[$now] = { text => "", status => $status };
@@ -81,11 +83,12 @@ sub batched {
         $got[$now]{terminated} = 1 if defined $now;
       }
     }
+    $after .= "(status $status)" if $status && !defined $last;
     $first = defined $last ? $last + 1 : @files;
   }
   # `do` is given ./t/a.t
   $_->{text} =~ s{(?<= at )\./(?=t/)}{}g for grep defined, @got;
-  (\@got, \@ends)
+  (\@got, \@ends, $after)
 }
 
 my $flush = File::Temp->newdir("nacre-mux.XXXXXX", TMPDIR => 1);
@@ -120,7 +123,7 @@ for my $c (@cases) {
     $text =~ s/^(?:Execution of \S+ aborted due to compilation errors|END failed--call queue aborted)\.\n//mg;
     push @alone, { text => $text, status => $status };
   }
-  my ($batch, $ends) = batched(@files);
+  my ($batch, $ends, $after) = batched(@files);
 
   my @bad;
   if ($c->{check}) {
@@ -133,6 +136,7 @@ for my $c (@cases) {
       }
     }
   }
+  push @bad, "after the last test: $after" if $after ne "" && !$batch->[-1]{terminated};
   my @want = @{ $c->{ends} || [] };
   push @bad, "processes ended after: " . (join("; ", map "@$_", @$ends) || "none")
     if @want != @$ends || grep { $want[$_][0] != $ends->[$_][0] || $ends->[$_][1] !~ $want[$_][1] } 0 .. $#want;

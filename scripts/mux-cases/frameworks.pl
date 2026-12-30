@@ -28,6 +28,12 @@ suite dancer2_module => {
   "t/b.t" => "use ModApp;\n" . dancer("second") =~ s/, 1\);/, 2);/r,
 }, needs => [qw(Dancer2 Plack::Test)];
 
+# a timer that a test leaves on the shared loop
+suite mojo_loop => {
+  "t/a.t" => "use Mojo::IOLoop; Mojo::IOLoop->recurring(0 => sub { print qq{left\\n} }); print qq{a\\n};",
+  "t/b.t" => "use Mojo::IOLoop; Mojo::IOLoop->timer(0.02 => sub { Mojo::IOLoop->stop }); Mojo::IOLoop->start; print qq{b\\n};",
+}, needs => ["Mojolicious"];
+
 suite type_tiny => {
   map { ("t/$_.t" => "use Test::More tests => 1; use Type::Registry qw(t); use Types::Standard qw(Int Str); t->add_type(" . ($_ eq "a" ? "Int" : "Str") . ", 'Thing'); is t('Thing')->name, '" . ($_ eq "a" ? "Int" : "Str") . "';") } qw(a b)
 }, needs => ["Type::Tiny"];
@@ -55,6 +61,9 @@ suite moo => {
   "t/a.t" => "package K; use Moo; with 'MyRole'; has x => (is => 'ro');\npackage K2; use Role::Tiny::With; with 'TinyRole';\npackage main; print K->new(x => 1)->x, K->r, K2->tr1, qq{\\n}; eval 'package Only; use Moo; 1'; print Only->new ? 1 : 0, qq{\\n};",
   "t/b.t" => "package K; use Moo; with 'MyRole'; has y => (is => 'ro');\npackage main; print K->new(y => 2)->y, K->r, K->can('x') ? 'left' : '', qq{\\n}; my \$o = Moo::Role->create_class_with_roles('K', 'MyRole'); print \$o->r, qq{\\n};",
   "t/c.t" => "package K2; use Role::Tiny; sub z { 1 } package Only; use Moo::Role;\npackage main; print Role::Tiny->is_role('K2') ? 1 : 0, qq{\\n};",
+  "t/d.t" => "package K;\nuse Moo; has w => (is => 'ro');\npackage main; my \$o = Moo::Role->create_class_with_roles('K', 'MyRole') if require Moo::Role; print \$o->can('y') ? 'left' : 'own', qq{\\n};",
+  "t/e.t" => "package K3;\nuse Role::Tiny::With; with 'TinyRole';\npackage main; print Role::Tiny::does_role('K3', 'TinyRole') ? 1 : 0, qq{\\n};",
+  "t/f.t" => "package K3;\nsub new { }\npackage main; require Role::Tiny; print Role::Tiny::does_role('K3', 'TinyRole') ? 1 : 0, qq{\\n};",
 }, needs => [qw(Moo Role::Tiny)];
 
 suite moose => {

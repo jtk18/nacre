@@ -45,7 +45,10 @@ suite forks => {
   "t/b.t" => "\$| = 1; my \$p = fork; exit 3 unless \$p; waitpid \$p, 0; print \$? >> 8, qq{\\n};",
   "t/c.t" => "\$| = 1; use POSIX (); my \$p = fork; POSIX::_exit(4) unless \$p; waitpid \$p, 0; print \$? >> 8, qq{\\n};",
   "t/d.t" => "\$| = 1; my \$p = fork; die qq{child\\n} unless \$p; waitpid \$p, 0; print \$? ? qq{failed\\n} : qq{passed\\n};",
-  "t/e.t" => $after,
+  # (an exit in a child ends it, whatever is around)
+  "t/e.t" => "\$| = 1; my \$p = fork; if (!\$p) { eval { exit 5 }; print qq{went on\\n}; exit 0 } waitpid \$p, 0; print \$? >> 8, qq{\\n};",
+  "t/f.t" => "\$| = 1; use POSIX (); my \$p = fork; if (!\$p) { eval { POSIX::_exit(5) }; print qq{went on\\n}; exit 0 } waitpid \$p, 0; print \$? >> 8, qq{\\n};",
+  "t/g.t" => $after,
 };
 
 suite no_such_file => { "t/a.t" => "print qq{a\\n};", "t/z.t" => $after },
@@ -76,7 +79,7 @@ suite own_variables => {
   "t/a.t" => <<'EOT',
 print "$0 @ARGV\n"; $0 = "changed"; @ARGV = (1, 2);
 $/ = undef; $, = "-"; $\ = "!\n"; $" = "+"; $; = "x"; $| = 1; $_ = "left"; $@ = "left"; $! = 2;
-$ENV{NACRE_T} = "a"; umask 0; chdir "/"; alarm 100; select STDERR; push @INC, "nowhere";
+$ENV{NACRE_T} = "a"; umask 0; chdir "/"; alarm 100; open our $null, ">", "/dev/null"; my $keep = $null; select $keep; push @INC, "nowhere";
 $SIG{ALRM} = sub { }; $SIG{__WARN__} = sub { }; $SIG{__DIE__} = sub { print "handler\n" };
 our $left = 1; our @left = 1; sub left { 1 }
 EOT
@@ -97,8 +100,13 @@ package main; tie *STDOUT, "Tie"; tie *STDERR, "Tie"; tie *STDIN, "Tie"; print "
 EOT
   "t/b.t" => "print tied *STDOUT ? 1 : 0, qq{\\n}; warn qq{seen\\n}; print defined(<STDIN>) ? qq{input\\n} : qq{eof\\n};",
   "t/c.t" => "close STDOUT; close STDERR; close STDIN;",
-  "t/d.t" => "print qq{out\\n}; warn qq{err\\n};",
+  "t/d.t" => "print qq{out\\n}; warn qq{err\\n}; print defined fileno STDIN ? 1 : 0, qq{\\n}; \$| = 0; STDERR->autoflush(0);",
+  "t/e.t" => "print qq{out\\n}; warn qq{err\\n}; print qq{out\\n};",
 };
+
+# nothing of the last test's is left for the end of the process
+suite last_fails => { "t/a.t" => "print qq{a\\n};", "t/b.t" => "use Test::More tests => 3; ok 1; exit 9;" }, 
+  check => sub { my (undef, $batch) = @_; $batch->[1]{status} == 9 && $batch->[1]{text} eq "1..3\nok 1\n" };
 
 suite shebang => {
   "t/a.t" => "#!/usr/bin/perl -w\nmy \$x; my \$y = qq{\$x}; print \$^W, qq{\\n};",
@@ -135,5 +143,12 @@ suite hook => {
   my (undef, $batch) = @_;
   $batch->[0]{text} eq "# before t/a.t\na\n" && $batch->[1]{text} =~ /oops\nb\n/ && $batch->[2]{text} eq "# before t/c.t\n2\n"
 };
+
+# what the suite's hook overrides is no test's
+suite hook_overrides => {
+  "lib/HkT.pm" => "package HkT; BEGIN { *CORE::GLOBAL::time = sub { 42 } } 1;",
+  "t/a.t" => "print qq{a\\n};",
+  "t/b.t" => "print qq{b\\n};",
+}, env => { NACRE_MUX_HOOK => "HkT" };
 
 1;

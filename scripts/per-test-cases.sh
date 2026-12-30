@@ -262,6 +262,10 @@ ok 1;
 EOF
 pair loop
 
+printf 'package BHook;\nuse BKid2;\nsub before_test { }\nsub after_test { BTop->new }\n1;\n' >lib/BHook.pm
+# (what the hook runs to put things back is no test's)
+pair hook --mux-hook BHook
+
 # A test that asks for nothing when the class is there, though on its own it
 # loads it, and what that loads. And a require in a file with a quote in its
 # name.
@@ -278,8 +282,6 @@ pair unasked
 NACRE_PER_TEST=0 "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db off t >out 2>&1 || fail "NACRE_PER_TEST=0"
 NACRE_PER_TEST_STATS=$PWD/stats "$NACRE" test -l -j1 --batch 99 --per-test-runs --no-retry --db stats.db t >out 2>&1 || fail "NACRE_PER_TEST_STATS"
 grep -q '^per-test .*: tests [1-9]' stats || fail "no statistics"
-printf 'package BHook;\nuse BKid2;\nsub before_test { }\n1;\n' >lib/BHook.pm
-pair hook --mux-hook BHook
 
 # A loader that asks whether the class is there, before it looks in %INC: no
 # sub of Plain runs, so only the loader's caller tells who loaded it.
