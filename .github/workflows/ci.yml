@@ -29,7 +29,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
-  # The rules are in .perlcriticrc
+  # The rules are in .perlcriticrc. App::fperlcritic makes Perl::Critic faster,
+  # with the same results. It is a library, so this does what perlcritic does.
   perlcritic:
     name: perlcritic
     runs-on: ubuntu-24.04
@@ -42,9 +43,11 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/perl5
-          key: perlcritic-1.156-${{ steps.perl.outputs.perl-hash }}
-      - run: cpanm -n --quiet -L ~/perl5 Perl::Critic@1.156
-      - run: perl -I ~/perl5/lib/perl5 ~/perl5/bin/perlcritic perl/lib scripts packaging
+          key: perlcritic-1.156-fperlcritic-0.005-${{ steps.perl.outputs.perl-hash }}
+      - run: cpanm -n --quiet -L ~/perl5 Perl::Critic@1.156 App::fperlcritic@0.005
+      - run: |
+          perl -I ~/perl5/lib/perl5 -MApp::fperlcritic -MPerl::Critic::Command=run \
+            -e 'App::fperlcritic->install; exit run()' -- perl/lib scripts packaging
 
   # nacre must produce exactly what `cover` produces: run the convoluted
   # fixture distribution through every scenario in scripts/fixtures.sh and

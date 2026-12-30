@@ -36,7 +36,7 @@ locally while Cpanel::JSON::XS is installed, set `PERL5OPT=-mJSON::XS`.
 | `scripts/batches.sh` | batches report what ran, and give the verdicts of a process per test | seconds |
 | `scripts/mux-cases.pl` | a test prints and exits in a batch as it does on its own: a small suite for each thing that is put back between tests. Skips those whose modules aren't installed | seconds |
 | `scripts/per-test-cases.sh` | `--per-test-runs` on small suites with awkward ways of loading code | seconds |
-| `perlcritic perl/lib scripts packaging` | the Perl code, by the rules in `.perlcriticrc` (needs Perl::Critic; CI enforces it) | seconds |
+| `perlcritic perl/lib scripts packaging` | the Perl code, by the rules in `.perlcriticrc` (needs Perl::Critic; CI enforces it, with App::fperlcritic for speed) | seconds |
 | `scripts/per-test-runs.sh` | `--per-test-runs`: what each batched test ran and loaded, against a process per test | seconds |
 | `make corpus` | download 16 pinned CPAN distributions, install their test dependencies into `corpus/local`, and collect Devel::Cover data for each | about 3 minutes on 16 cores, once |
 | `make compare` | the fixtures, then `cover` vs nacre on every corpus distribution | a few minutes |
