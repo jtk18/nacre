@@ -249,6 +249,18 @@ t c <<<'use Test::More tests => 1; { package K; use base "BTop"; } ok(K->new);'
 t d <<<'use Test::More tests => 1; ok 1;'
 cp t/d.t t/e.t; cp t/d.t t/f.t
 pair base
+sed -i.bak 's/use base/use parent/' lib/BKid1.pm lib/BKid2.pm && rm lib/*.bak
+PERL5OPT=-Mparent pair parent
+# a class that is its own parent, which perl dies of: the test has its run
+t c <<'EOF'
+use Test::More tests => 1;
+use BUtil;
+{ package LoopA; our @ISA; }
+{ package LoopB; our @ISA = "LoopA"; }
+eval { @LoopA::ISA = "LoopB" };
+ok 1;
+EOF
+pair loop
 printf 'package BHook;\nuse BKid2;\nsub before_test { }\n1;\n' >lib/BHook.pm
 pair hook --mux-hook BHook
 

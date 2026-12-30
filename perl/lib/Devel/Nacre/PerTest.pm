@@ -361,7 +361,9 @@ sub _parents {
   no warnings "once";
   my %files;
   for my $pkg (@pkgs) {
-    my @from = grep { $_ ne $pkg } @{ mro::get_linear_isa($pkg) };
+    # (perl dies of a class that is its own parent, which a test can leave)
+    my $isa  = eval { mro::get_linear_isa($pkg) } || [];
+    my @from = grep { $_ ne $pkg } @$isa;
     push @from, grep { $Role::Tiny::APPLIED_TO{$_}{$pkg} } keys %Role::Tiny::APPLIED_TO;
     for my $file (grep { defined } map { _module_file($_) } @from) {
       $files{$file} = 1 if $Loaded{$file};
@@ -499,9 +501,9 @@ sub _add_unasked {
 }
 
 # From here on, see each require. Only a batch needs to: a process of one test
-# has no file that is loaded already. Devel::Cover has loaded base.pm and
-# if.pm, whose require is compiled as perl's own: compile them again, for what
-# they load to be seen.
+# has no file that is loaded already. Devel::Cover, or what it uses, has
+# loaded base.pm and if.pm, and can have loaded the others here. Their require
+# is compiled as perl's own: compile them again, for what they load to be seen.
 sub _watch {
   return if defined $Pid;
   $Pid = $$;
@@ -510,7 +512,7 @@ sub _watch {
   _wrap_loader($_) for grep { $INC{$_} } keys %Loaders;
   local ($@, $SIG{__DIE__}, $^W);
   local $SIG{__WARN__} = sub { };    # (their subs are redefined)
-  for my $file (grep { $INC{$_} } qw( base.pm if.pm )) {
+  for my $file (grep { $INC{$_} } qw( base.pm if.pm parent.pm Module/Load.pm )) {
     my $path = delete $INC{$file};
     eval { CORE::require($file); 1 } or $INC{$file} = $path;
   }
