@@ -127,17 +127,29 @@ How each check works, and the Devel::Cover quirks found along the way, are in
 
 ## Install
 
-Requirements:
-- **Rust** (stable) to build.
-- **perl** with **Devel::Cover 1.51** and **JSON::MaybeXS**. `nacre test`
-  has Devel::Cover write its database as JSON.
-  Tested with perl 5.34 (macOS and Ubuntu), 5.38 and 5.44 (Ubuntu).
-- **macOS or Linux.** The test runner uses Unix process groups.
+nacre runs on **Linux and macOS**.
+
+**Debian, Ubuntu, Fedora, RHEL, Rocky and Alma:** there are packages for
+x86-64 and arm64. Add the repository as described on
+<https://jtk18.github.io/nacre>, then `apt install nacre` or
+`dnf install nacre`.
+
+**Anything else**, with [Rust](https://rustup.rs) (stable):
 
 ```sh
-cpanm Devel::Cover@1.51 JSON::MaybeXS
-cargo install --git https://github.com/jtk18/nacre
+cargo install nacre-perl-cover
 ```
+
+The command is `nacre`. (The crate called `nacre` is something else.)
+
+Reports need nothing more. `nacre test` also needs perl with Devel::Cover 1.51
+or 1.52 and JSON::MaybeXS, as it has Devel::Cover write its database as JSON:
+
+```sh
+cpanm Devel::Cover JSON::MaybeXS
+```
+
+It is tested with perl 5.34, 5.38 and 5.44.
 
 Or build from a clone: `cargo build --release` puts the binary in
 `target/release/nacre`. nacre's Perl modules (`perl/lib`) are built into the
