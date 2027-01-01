@@ -7,7 +7,8 @@
 #
 # Then: does `nacre test` measure what `prove` and `cover` do, test files and
 # all, and nothing of nacre's own? And can `cover` go on with a database that
-# nacre has reported on?
+# nacre has reported on? And do tests run in the order that a testrules.yml
+# asks for?
 #
 #   scripts/batches.sh [rounds]
 set -euo pipefail
@@ -502,4 +503,31 @@ if perl -MMoo -e1 2>/dev/null; then
   printf 'use Test::More; ok 1; done_testing;\n' >t/c.t; cp t/c.t t/d.t
   "$NACRE" test -l -j1 --batch 99 --no-retry --no-cover -v t >out 2>&1 || { cat out; echo "batches: FAILED (Moo in main)"; exit 1; }
 fi
+
+# Tests that a testrules.yml puts in a sequence run in that order, one at a
+# time, before or after the others, as under prove.
+rm -rf "$WORK/rules"; mkdir -p "$WORK/rules/t"; cd "$WORK/rules"
+perl -e '
+  my $log = q{open my $l, ">>", "log"; $l->autoflush; (my $n = __FILE__) =~ s{.*/}{}; print $l "$n in\n"; select undef, undef, undef, %s; print $l "$n out\n";};
+  for my $n (qw(s1 s2 s3 last), map "p$_", 1 .. 12) {
+    open my $f, ">", "t/$n.t"; print $f "use Test::More tests => 1; use IO::Handle; ";
+    printf $f "$log ok 1;\n", $n =~ /^p/ ? .02 : .1;
+  }'
+printf -- '---\nseq:\n  - seq: t/s{3,1,2}.t\n  - par: t/p*.t\n' >testrules.yml
+in_order() {
+  perl -ne '
+    my ($n, $what) = /(\w+)\.t (in|out)/ or die;
+    if ($what eq "in") {
+      die "$n.t ran with $_.t\n" for grep { "$n $_" =~ /s\d|last/ } keys %now;
+      $now{$n} = 1; $n =~ s/\d+// if $n =~ /^p/; push @order, $n unless @order && $order[-1] eq $n;
+    } else { delete $now{$n} }
+    END { my $o = "@order"; die "order: $o\n" if $o ne "s1 s2 s3 p last" }' log
+}
+prove -j6 t >out 2>&1 && in_order || { cat out; echo "batches: FAILED (prove and testrules.yml)"; exit 1; }
+for how in "" "--batch 4"; do
+  rm log; "$NACRE" test -j6 $how --no-cover t >out 2>&1 && in_order || { cat out log; echo "batches: FAILED (testrules.yml $how)"; exit 1; }
+done
+printf 'par: {\n' >bad.yml
+if HARNESS_RULESFILE=bad.yml "$NACRE" test --no-cover t >out 2>&1 || ! grep -q 'bad.yml: ' out; then cat out; echo "batches: FAILED (a broken rules file)"; exit 1; fi
+HARNESS_RULESFILE=none.yml "$NACRE" test -j6 --no-cover t >out 2>&1 || { cat out; echo "batches: FAILED (HARNESS_RULESFILE)"; exit 1; }
 echo "batches: ok"

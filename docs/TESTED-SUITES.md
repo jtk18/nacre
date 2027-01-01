@@ -3,6 +3,14 @@
 The CPAN distributions whose own test suites nacre is checked with: which
 version, where it comes from and what came out.
 
+## All of them on perl 5.44, 2026-12-31
+
+The 21 suites on this page, 3703 test files, with perl 5.44.0 and
+Devel::Cover 1.52 on macOS: with a process per test, and with `--batch 8
+--per-test-runs`. Every test file passed, failed or skipped itself in a batch
+as it did on its own. One fails, both ways and under `prove`, and only with
+coverage: Template-Toolkit's `t/fileline.t`.
+
 ## Large suites, 2026-12-29
 
 Run on macOS 27.3.1 (16 cores) with perl 5.34.1 and Devel::Cover 1.51.

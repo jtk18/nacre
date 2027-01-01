@@ -8,5 +8,6 @@ pub mod cover;
 pub mod dist;
 pub mod perlfmt;
 pub mod report;
+pub mod rules;
 pub mod signals;
 pub mod test_runner;

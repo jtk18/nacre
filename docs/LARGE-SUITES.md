@@ -343,7 +343,28 @@ serial t/integration/*.t        # e.g. tests that bind fixed ports
 alone  re:^t/(web|api)/.*_ws\.t$
 ```
 
-Patterns match test paths as given, with or without a leading `./`.
+Patterns match test paths as given, with or without a leading `./`. Only
+`*`, `**` and `?` are special: for `[0-9]` and the like, use `re:`.
+
+### `testrules.yml`
+
+nacre follows the rules file that `prove` follows: `$HARNESS_RULESFILE`, or
+else `testrules.yml` or `t/testrules.yml`. With this one, from
+Template-Toolkit, the `compile` tests run one after another and then the rest
+in parallel:
+
+```yaml
+seq:
+  - seq: t/compile*.t
+  - par: **
+```
+
+prove's own module (TAP::Parser::Scheduler, which describes the format) reads
+the file and matches the tests. Tests that the rules let run at the same time
+are batched as usual. Each test of a sequence gets a process of its own, so a
+file that puts every test in a sequence leaves nothing to batch. `--serial`
+tests run last, whatever the file says. To go without the file, set
+`HARNESS_RULESFILE` to one that doesn't exist.
 
 ## Other options
 

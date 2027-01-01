@@ -10,8 +10,10 @@
 //!
 //! Tests matching `--alone` patterns (and taint-mode tests, when batching)
 //! always get a process of their own; `--serial` ones also run only when
-//! nothing else is running, after everything else.
+//! nothing else is running, after everything else. A `testrules.yml` (see
+//! [`crate::rules`]) can have tests run one after another.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -27,6 +29,7 @@ use anyhow::{bail, Context, Result};
 use crossbeam::channel::unbounded;
 use regex::Regex;
 
+use crate::rules::{self, Step};
 use crate::{cover, signals};
 
 /// nacre's Perl modules, written to a temporary directory for each run.
@@ -177,6 +180,8 @@ pub struct Job {
     pub tests: Vec<PathBuf>,
     /// Run after the parallel phase, alone.
     pub serial: bool,
+    /// The jobs that must be over before this one starts.
+    pub after: Vec<usize>,
 }
 
 /// Group tests into jobs, keeping their order: runs of non-isolated tests
@@ -194,7 +199,12 @@ pub fn plan_jobs(
     let mut jobs: Vec<Job> = Vec::new();
     let push = |jobs: &mut Vec<Job>, tests: Vec<PathBuf>, serial: bool| {
         let id = jobs.len();
-        jobs.push(Job { id, tests, serial });
+        jobs.push(Job {
+            id,
+            tests,
+            serial,
+            after: Vec::new(),
+        });
     };
     let mut batchable: Vec<&PathBuf> = Vec::new();
     for t in tests {
@@ -223,6 +233,89 @@ pub fn plan_jobs(
         j.id = i;
     }
     jobs
+}
+
+/// [`plan_jobs`] in the order of a rules file. Tests that can run at the same
+/// time are batched as ever; one that has its place in a sequence gets a job
+/// of its own, as the file says that it minds the others. `--serial` tests
+/// still run last.
+fn plan_by_rules(opts: &TestOptions, rules: &Step) -> Vec<Job> {
+    let plan = |tests: &[PathBuf]| {
+        plan_jobs(
+            tests,
+            opts.batch,
+            opts.jobs,
+            &opts.isolation,
+            &opts.dir,
+            opts.runner.is_none(),
+        )
+    };
+    let mut jobs = Vec::new();
+    add_step(opts, rules, &[], &plan, &mut jobs);
+    let serial = opts.tests.iter().filter(|t| opts.isolation.is_serial(t));
+    add_jobs(plan(&serial.cloned().collect::<Vec<_>>()), &[], &mut jobs);
+    jobs
+}
+
+/// Add jobs that wait for those in `after`, and return their ids.
+fn add_jobs(new: Vec<Job>, after: &[usize], jobs: &mut Vec<Job>) -> Vec<usize> {
+    let first = jobs.len();
+    jobs.extend(new.into_iter().enumerate().map(|(i, j)| Job {
+        id: first + i,
+        after: after.to_vec(),
+        ..j
+    }));
+    (first..jobs.len()).collect()
+}
+
+/// Add the jobs of a step that waits for those in `after`, and return the
+/// one to wait for to have the step over (`after` if it has no tests).
+fn add_step(
+    opts: &TestOptions,
+    step: &Step,
+    after: &[usize],
+    plan: &impl Fn(&[PathBuf]) -> Vec<Job>,
+    jobs: &mut Vec<Job>,
+) -> Vec<usize> {
+    let wanted = |i: usize| Some(&opts.tests[i]).filter(|t| !opts.isolation.is_serial(t));
+    let lists = match step {
+        Step::Test(i) => {
+            return match wanted(*i) {
+                Some(t) => add_jobs(plan(std::slice::from_ref(t)), after, jobs),
+                None => after.to_vec(),
+            }
+        }
+        Step::Par(lists) => lists,
+    };
+    let mut last = Vec::new();
+    let mut together = Vec::new();
+    for list in lists {
+        if let [Step::Test(i)] = list[..] {
+            together.extend(wanted(i).cloned());
+            continue;
+        }
+        let end = list.iter().fold(after.to_vec(), |after, step| {
+            add_step(opts, step, &after, plan, jobs)
+        });
+        if end != after {
+            last.extend(end);
+        }
+    }
+    last.extend(add_jobs(plan(&together), after, jobs));
+    match last.len() {
+        0 => after.to_vec(),
+        1 => last,
+        _ => {
+            // without tests: something to wait for in place of them all
+            let all = Job {
+                id: 0,
+                tests: Vec::new(),
+                serial: false,
+                after: Vec::new(),
+            };
+            add_jobs(vec![all], &last, jobs)
+        }
+    }
 }
 
 /// The batch size actually used: `batch`, made smaller when there would
@@ -1247,6 +1340,7 @@ fn run_job(opts: &TestOptions, job: &Job) -> JobRun {
             id: job.id,
             tests,
             serial: job.serial,
+            after: Vec::new(),
         };
         let (mut rs, u, reached) = run_process(opts, &part);
         usage.add(u);
@@ -1458,14 +1552,17 @@ pub fn run(
         parts_dir: parts.as_ref().map(|p| p.dir().to_path_buf()),
         ..opts.clone()
     };
-    let plan = plan_jobs(
-        &opts.tests,
-        opts.batch,
-        opts.jobs,
-        &opts.isolation,
-        &opts.dir,
-        opts.runner.is_none(),
-    );
+    let plan = match rules::load(&opts.perl, &opts.dir, &opts.tests)? {
+        Some(rules) => plan_by_rules(opts, &rules),
+        None => plan_jobs(
+            &opts.tests,
+            opts.batch,
+            opts.jobs,
+            &opts.isolation,
+            &opts.dir,
+            opts.runner.is_none(),
+        ),
+    };
     let start = Instant::now();
     let mut total = Usage::default();
     let mut processes = 0;
@@ -1474,7 +1571,7 @@ pub fn run(
     // --runner only whole batches fail, so which test did is unknown (flag
     // false): their tests are rerun for results of their own.
     let mut retry: Vec<(PathBuf, bool)> = Vec::new();
-    let mut batch_outputs: std::collections::HashMap<PathBuf, String> = Default::default();
+    let mut batch_outputs: HashMap<PathBuf, String> = Default::default();
     let retrying = opts.retry_alone && opts.batch > 1;
     let mut superseded: Vec<Superseded> = Vec::new();
     let mut take = |job: &Job, run: JobRun, results: &mut Vec<TestResult>| {
@@ -1531,6 +1628,7 @@ pub fn run(
                 id: plan.len() + i,
                 tests: vec![t],
                 serial: false,
+                after: Vec::new(),
             })
             .collect();
         let refs: Vec<&Job> = again.iter().collect();
@@ -1569,6 +1667,60 @@ pub fn run(
     Ok((results, stats))
 }
 
+/// Hands out jobs once those that they wait for are over.
+struct Queue<'a> {
+    jobs: HashMap<usize, &'a Job>,
+    /// How many jobs each one still waits for.
+    waits: HashMap<usize, usize>,
+    /// The jobs that wait for each one.
+    next: HashMap<usize, Vec<usize>>,
+    /// How many aren't over yet.
+    left: usize,
+}
+
+impl<'a> Queue<'a> {
+    /// The queue, and the jobs that can start at once.
+    fn new(jobs: &[&'a Job]) -> (Self, Vec<&'a Job>) {
+        let mut q = Queue {
+            jobs: jobs.iter().map(|j| (j.id, *j)).collect(),
+            waits: jobs.iter().map(|j| (j.id, j.after.len())).collect(),
+            next: HashMap::new(),
+            left: jobs.len(),
+        };
+        for j in jobs {
+            for a in &j.after {
+                q.next.entry(*a).or_default().push(j.id);
+            }
+        }
+        let first = jobs.iter().filter(|j| j.after.is_empty()).copied();
+        let first = first.collect();
+        (q, first)
+    }
+
+    /// The jobs that can start now that this one is over.
+    fn over(&mut self, id: usize) -> Vec<&'a Job> {
+        let mut ready = Vec::new();
+        let mut over = vec![id];
+        while let Some(id) = over.pop() {
+            self.left -= 1;
+            for n in self.next.remove(&id).unwrap_or_default() {
+                let waits = self.waits.get_mut(&n).expect("a job of this queue");
+                *waits -= 1;
+                if *waits > 0 {
+                    continue;
+                }
+                let job = self.jobs[&n];
+                if job.tests.is_empty() {
+                    over.push(n);
+                } else {
+                    ready.push(job);
+                }
+            }
+        }
+        ready
+    }
+}
+
 /// Run jobs on up to `opts.jobs` threads, handing each job's results to
 /// `done` (on this thread) as it finishes.
 fn run_parallel(
@@ -1578,22 +1730,22 @@ fn run_parallel(
     mut done: impl FnMut(&Job, JobRun),
 ) -> usize {
     let mut processes = 0;
+    let (mut queue, first) = Queue::new(jobs);
     let (tx_job, rx_job) = unbounded::<&Job>();
-    for j in jobs {
+    for j in first {
         tx_job.send(j).unwrap();
     }
-    drop(tx_job);
-    let (tx, rx) = unbounded::<(&Job, JobRun)>();
+    // dropped when there is no more to send, which ends the threads
+    let mut tx_job = (queue.left > 0).then_some(tx_job);
+    let (tx, rx) = unbounded::<(&Job, Option<JobRun>)>();
     thread::scope(|s| {
         for _ in 0..opts.jobs.max(1).min(jobs.len().max(1)) {
             let rx_job = rx_job.clone();
             let tx = tx.clone();
             s.spawn(move || {
                 for j in rx_job.iter() {
-                    if signals::caught().is_some() {
-                        break;
-                    }
-                    if tx.send((j, run_job(opts, j))).is_err() {
+                    let run = signals::caught().is_none().then(|| run_job(opts, j));
+                    if tx.send((j, run)).is_err() {
                         break;
                     }
                 }
@@ -1601,11 +1753,24 @@ fn run_parallel(
         }
         drop(tx);
         for (j, run) in rx.iter() {
-            total.add(run.usage);
-            processes += run.processes;
-            // tests that were stopped have no result
-            if signals::caught().is_none() {
-                done(j, run);
+            if let Some(run) = run {
+                total.add(run.usage);
+                processes += run.processes;
+                // tests that were stopped have no result
+                if signals::caught().is_none() {
+                    done(j, run);
+                }
+            }
+            if signals::caught().is_some() {
+                tx_job = None;
+            }
+            for next in queue.over(j.id) {
+                if let Some(tx_job) = &tx_job {
+                    tx_job.send(next).unwrap();
+                }
+            }
+            if queue.left == 0 {
+                tx_job = None;
             }
         }
     });
@@ -1711,10 +1876,8 @@ mod tests {
         }
     }
 
-    /// A --runner splits its switches at blanks.
-    #[test]
-    fn no_blanks_in_a_runners_switches() {
-        let opts = TestOptions {
+    fn options() -> TestOptions {
+        TestOptions {
             tests: Vec::new(),
             jobs: 1,
             perl: "perl".into(),
@@ -1734,7 +1897,13 @@ mod tests {
             retry_alone: true,
             dir: ".".into(),
             parts_dir: None,
-        };
+        }
+    }
+
+    /// A --runner splits its switches at blanks.
+    #[test]
+    fn no_blanks_in_a_runners_switches() {
+        let opts = options();
         let mut cmd = Command::new("true");
         let dirs = export_switches(&mut cmd, &opts.switches, Coverage::new(&opts).as_ref());
         assert_eq!(dirs, ["/my dist/lib", "/tmp/nacre-lib"]);
@@ -1815,12 +1984,66 @@ mod tests {
         );
     }
 
+    /// Sequences wait, one test a job; what can run together is batched.
+    #[test]
+    fn planning_by_rules() {
+        let opts = TestOptions {
+            tests: ["a", "b", "c", "d", "e", "f", "net", "z"]
+                .map(PathBuf::from)
+                .to_vec(),
+            batch: 2,
+            isolation: Isolation {
+                alone: Vec::new(),
+                serial: vec![Pattern::new("net").unwrap()],
+            },
+            runner: None,
+            dir: "/nonexistent".into(),
+            ..options()
+        };
+        let t = Step::Test;
+        // seq: [ seq: {b,a,net}, par: [c,d,e,f] ], and z, which no rule names
+        let seq = Step::Par(vec![vec![t(1), t(0), t(6)]]);
+        let par = Step::Par([2, 3, 4, 5].map(|i| vec![t(i)]).to_vec());
+        let rules = Step::Par(vec![vec![Step::Par(vec![vec![seq, par]]), t(7)]]);
+        let plan = plan_by_rules(&opts, &rules);
+        let shape: Vec<(String, &[usize], bool)> = plan
+            .iter()
+            .map(|j| {
+                let names: Vec<_> = j.tests.iter().map(|t| t.to_str().unwrap()).collect();
+                (names.join(" "), &j.after[..], j.serial)
+            })
+            .collect();
+        let want: [(&str, &[usize], bool); 7] = [
+            ("b", &[], false),
+            ("a", &[0], false),
+            ("c d", &[1], false),
+            ("e f", &[1], false),
+            ("", &[2, 3], false),
+            ("z", &[4], false),
+            ("net", &[], true),
+        ];
+        assert_eq!(shape, want.map(|(n, a, s)| (n.to_string(), a, s)));
+        assert!(plan.iter().enumerate().all(|(i, j)| j.id == i));
+
+        let jobs: Vec<&Job> = plan.iter().filter(|j| !j.serial).collect();
+        let (mut q, first) = Queue::new(&jobs);
+        let ids = |jobs: Vec<&Job>| jobs.iter().map(|j| j.id).collect::<Vec<_>>();
+        assert_eq!(ids(first), [0]);
+        assert_eq!(ids(q.over(0)), [1]);
+        assert_eq!(ids(q.over(1)), [2, 3]);
+        assert!(q.over(3).is_empty());
+        assert_eq!(ids(q.over(2)), [5]);
+        assert!(q.over(5).is_empty());
+        assert_eq!(q.left, 0);
+    }
+
     #[test]
     fn mux_output_split() {
         let job = Job {
             id: 3,
             tests: vec!["t/a.t".into(), "t/b.t".into(), "t/c.t".into()],
             serial: false,
+            after: Vec::new(),
         };
         let out = "loading\n# nacre-mux TOK begin 0\n1..1\nok 1\n# nacre-mux TOK end 0 0 0.5\n\
                    # nacre-mux TOK begin 1\n1..2\nok 1\nnot ok 2\n# nacre-mux TOK end 1 1 0.25\n\
@@ -1852,6 +2075,7 @@ mod tests {
             id: 0,
             tests: vec!["t/a.t".into(), "t/b.t".into(), "t/c.t".into()],
             serial: false,
+            after: Vec::new(),
         };
         let one = |i: usize, exit| {
             format!("# nacre-mux T begin {i}\n1..1\nok 1\n# nacre-mux T end {i} {exit} 0.1\n")
